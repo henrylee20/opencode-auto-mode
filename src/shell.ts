@@ -3,13 +3,22 @@ import { homedir } from "node:os"
 import { basename, dirname, parse, resolve } from "node:path"
 import { scan } from "./vendor/scan"
 
-type Invocation = { command: string; cwd: string; shell: string }
+export type Invocation = { command: string; cwd: string; shell: string }
 
 export function pair(pending: ShellCreateBefore[], sessionID: string, command: string, cwd: string) {
   const index = pending.findIndex(item =>
     item.env.OPENCODE_SESSION_ID === sessionID && item.command === command && item.cwd === cwd
   )
   if (index !== -1) return pending.splice(index, 1)[0]
+}
+
+// Nested permissions expose the outer script ID and command slices, but no inner call ID.
+export function pairNested(pending: ShellCreateBefore[], sessionID: string, resources: readonly string[]) {
+  const candidates = pending.filter(item => item.env.OPENCODE_SESSION_ID === sessionID &&
+    resources.every(slice => item.command.includes(slice)))
+  const first = candidates[0]
+  if (!first || candidates.some(item => item.command !== first.command || item.cwd !== first.cwd)) return
+  return pending.splice(pending.indexOf(first), 1)[0]
 }
 
 const shells = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"])

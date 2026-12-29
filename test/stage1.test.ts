@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { homedir } from "node:os"
-import { classify } from "../src/classifier"
+import { classify, technical } from "../src/classifier"
 import { criticalRemoval, pair } from "../src/shell"
 
 const model = "local/vendor/reviewer"
@@ -115,7 +115,7 @@ test("unsupported shells require approval only for commands containing rm or rmd
   }
 })
 
-test("evaluate only tightens shell allow, reuses verdicts and retries technical failures", async () => {
+test("evaluate preserves native restrictions, reuses verdicts and retries technical failures", async () => {
   const { default: plugin } = await import("../src/index")
   const previous = process.env.OPENCODE_AUTO_MODE_MODEL
   const source = { type: "tool", messageID: "message", id: "call" }
@@ -128,8 +128,11 @@ test("evaluate only tightens shell allow, reuses verdicts and retries technical 
     permission: { hook: (_: string, callback: typeof evaluate) => { evaluate = callback } },
     shell: { hook: (_: string, callback: typeof create) => { create = callback } },
     tool: { hook() {} },
+    agent: { list: async () => ({ data: [] }) },
+    vcs: { get: async () => ({ data: {} }) },
     location: { project: { directory: project } },
     session: {
+      hook() {},
       get: async () => ({ location: { directory: project } }),
       context: async () => [
         { type: "user", text: "human" },
@@ -159,14 +162,22 @@ test("evaluate only tightens shell allow, reuses verdicts and retries technical 
 
   const shell = { ...invocation, env: { OPENCODE_SESSION_ID: base.sessionID } }
   create(shell)
-  for (const change of [{ action: "edit" }, { effect: "ask" }, { effect: "deny" }]) {
+  for (const change of [{ effect: "ask" }, { effect: "deny" }]) {
     const event = { ...base, ...change }
     await evaluate(event)
     expect(event).toEqual({ ...base, ...change })
   }
   const unknown = { ...base, source: { ...source, id: "other" } }
   await evaluate(unknown)
-  expect(unknown.effect).toBe("deny")
+  expect(unknown.effect).toBe("ask")
+  expect(prompts).toHaveLength(0)
+  for (const failure of [spyOn(ctx.session, "context"), spyOn(ctx.vcs, "get")]) {
+    failure.mockRejectedValueOnce(new Error("unavailable"))
+    const event = { ...base }
+    await evaluate(event)
+    failure.mockRestore()
+    expect(event).toMatchObject(technical)
+  }
   expect(prompts).toHaveLength(0)
   const first = { ...base }
   await evaluate(first)

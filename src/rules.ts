@@ -9,9 +9,10 @@ export type Request = Pick<PermissionEvaluation, "action" | "resources" | "metad
 // OpenCode 2.6.7 permission/policy.ts, util/wildcard.ts and agent/plan defaults.
 const fileActions = new Set(["read", "edit", "external_directory"])
 const explicitActions = new Set(["artifact_publish"])
-const builtin = new Set(["read *.env.example", "edit " + join(homedir(), ".opencode", "plan", "*")])
+const builtin = new Set(["* *", "question *", "read *.env.example", "edit " + join(homedir(), ".opencode", "plan", "*")])
 const universal = /^\*+(?: \*)?$/
 const wideActions = new Set(["subagent"])
+const unreviewed = new Set(["question", "todowrite", "opencode_list_mcp_resources", "opencode_list_mcp_events", "opencode_watch_mcp_event"])
 const wideShell = [
   /^[*?]/,
   /^\S*[/\\].*[*?]/,
@@ -29,6 +30,28 @@ function match(input: string, pattern: string, insensitive = process.platform ==
   return new RegExp("^" + source + "$", insensitive ? "is" : "s").test(input.replaceAll("\\", "/"))
 }
 
+function allowance(rule: PermissionRule, action = rule.action) {
+  if (builtin.has(rule.action + " " + rule.resource)) return "builtin"
+  if (universal.test(rule.action) || universal.test(rule.resource) || wideActions.has(action) ||
+    (action === "shell" && wideShell.some(pattern => pattern.test(rule.resource)))) return "broad"
+  return "specific"
+}
+
+function matchesAction(action: string, rule: PermissionRule) {
+  return (rule.effect !== "allow" || !explicitActions.has(action) || rule.action === action) && match(action, rule.action)
+}
+
+export function ruleSummary(rules: readonly PermissionRule[]) {
+  const summary: Record<"ask" | "broad" | "specific", string[]> = { ask: [], broad: [], specific: [] }
+  for (const rule of rules) {
+    const { action, resource, effect } = rule
+    if (effect === "deny" || (effect === "ask" && (!universal.test(resource) || unreviewed.has(action)))) continue
+    const kind = effect === "ask" ? "ask" : allowance(rule)
+    if (kind !== "builtin") summary[kind].push(action + " " + resource)
+  }
+  return summary
+}
+
 export function specific(event: Request, rules: readonly PermissionRule[], workspace = false) {
   const { action, effect, resources } = event
   if (effect !== "allow" || !resources.length || (action === "shell" && event.metadata?.reason)) return false
@@ -36,18 +59,19 @@ export function specific(event: Request, rules: readonly PermissionRule[], works
     const insensitive = fileActions.has(action)
       ? !workspace && !remotePath.test(resource) && (windows.test(resource) || ["darwin", "win32"].includes(process.platform))
       : process.platform === "win32"
-    const rule = rules.findLast(rule =>
-      (rule.effect !== "allow" || !explicitActions.has(action) || rule.action === action) &&
-      match(action, rule.action) && match(resource, rule.resource, insensitive))
-    if (!rule || rule.effect !== effect || universal.test(rule.action) || universal.test(rule.resource)) return false
-    if (builtin.has(rule.action + " " + rule.resource) || wideActions.has(action)) return false
-    return action !== "shell" || !wideShell.some(pattern => pattern.test(rule.resource))
+    const rule = rules.findLast(rule => matchesAction(action, rule) && match(resource, rule.resource, insensitive))
+    return rule?.effect === effect && allowance(rule, action) === "specific"
   })
 }
 
-export async function explicitlyAllowed(ctx: Plugin.Context, event: PermissionEvaluation, session: SessionInfo) {
+export async function mergedRules(ctx: Plugin.Context, event: PermissionEvaluation, session: SessionInfo) {
   const agentID = event.agent ?? session.agent
   const agent = await (agentID ? ctx.agent.get({ agentID }).then(r => r.data) :
     ctx.agent.list().then(r => r.data[0])).catch(() => undefined)
-  return !!agent && specific(event, [...agent.permissions, ...(session.permissions ?? [])], !!ctx.location.workspaceID)
+  return agent && [...agent.permissions, ...(session.permissions ?? [])]
+}
+
+export async function explicitlyAllowed(ctx: Plugin.Context, event: PermissionEvaluation, session: SessionInfo) {
+  const rules = await mergedRules(ctx, event, session)
+  return !!rules && specific(event, rules, !!ctx.location.workspaceID)
 }

@@ -5,6 +5,7 @@ import { homedir } from "node:os"
 import { resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { classify, technical, type Decision } from "./classifier"
+import { rpc, selfCheck } from "./check"
 import { background, credentials, lineage, locate, scrub, track } from "./evidence"
 import { explicitlyAllowed, remotePath } from "./rules"
 import { criticalRemoval, pair, pairNested, type Invocation } from "./shell"
@@ -21,9 +22,13 @@ function key(sessionID: string, source: { messageID: string; id: string }) {
 }
 
 export default Plugin.define({
-  id: "opencode-auto-mode",
+  id: rpc.id,
   async setup(ctx) {
     const model = process.env.OPENCODE_AUTO_MODE_MODEL
+    let check: Promise<string[]> | undefined
+    const registration = await ctx.rpc.register(rpc, {
+      status: async () => ({ enabled: !!model, warnings: check ? await check : null }),
+    })
     if (!model) return
 
     const project = ctx.location.project.directory
@@ -157,6 +162,10 @@ export default Plugin.define({
     })
 
     await ctx.permission.hook("evaluate", async event => {
+      if (!check) {
+        check = selfCheck(ctx, event, model).catch(() => ["服务端自检失败"])
+        check.then(warnings => registration.events.emit("checked", { warnings })).catch(() => {})
+      }
       if (event.effect === "deny") return
       const decision = await evaluate(event).catch(async () => finalize(await failed(event.sessionID), event, undefined, workspace))
       Object.assign(event, decision)

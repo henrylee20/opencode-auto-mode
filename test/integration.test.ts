@@ -3,6 +3,7 @@ import { OpenCode, type SessionCreateInput } from "@opencode/client"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
+import { rpc } from "../src/check"
 
 type Input = { command: string; workdir?: string } | { name: string; input: Record<string, unknown> }
 const tool = (name: string, input: Record<string, unknown>) => ({ name, input })
@@ -628,3 +629,30 @@ test("a created session has no parent and both deliveries carry sessionOrigin", 
   for (const m of delivered) expect(m.metadata?.sessionOrigin).toEqual(root)
   expect(f.prompts).toHaveLength(2)
 }, 16000)
+
+test("RPC returns the first permission self-check and reports later plugins", async () => {
+  const replies = ["ALLOW", "REVIEW", "ALLOW"]
+  const steps = [[], [{ command: "touch first" }], [{ command: "touch second" }], [], [{ command: "pwd" }]]
+  await using f = await fixture(steps, () => replies.shift()!, undefined, { config: { plugins: plugins.toReversed() } })
+  const location = { directory: f.repo }
+  const status = async () => (await f.client.rpc.call({ rpcID: "opencode-auto-mode", method: "status", location, input: {} })).output
+  await f.client.experimental.session.wait(await f.start())
+  const info = (await f.client.plugin.list({ location })).data.find(p => p.id === "opencode-auto-mode")
+  expect(info?.features.tui).toBe(true)
+  expect(await status()).toEqual({ enabled: true, warnings: null })
+  const notifications: unknown[] = []
+  const off = f.client.rpc(rpc).events.on("checked", event => { notifications.push(event.data.warnings) })
+  const session = await f.start([allow("shell", "node *"), allow("shell", "touch specific"),
+    { action: "webfetch", resource: "*", effect: "ask" }])
+  await f.client.experimental.session.wait(session)
+  const first = await status()
+  expect(first.warnings).toEqual([
+    expect.stringContaining("webfetch *"), expect.stringContaining("shell node *"),
+    expect.stringContaining("shell touch specific"), "后续插件可能改写决定：test-actions",
+  ])
+  expect(f.prompts).toHaveLength(3)
+  await f.client.experimental.session.wait(await f.start())
+  expect(await status()).toEqual(first)
+  off()
+  expect(notifications).toEqual([first.warnings])
+}, 20000)

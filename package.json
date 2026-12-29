@@ -2,7 +2,7 @@
   "name": "opencode-auto-mode",
   "version": "0.1.0",
   "type": "module",
-  "exports": { "./server": "./src/index.ts" },
+  "exports": { "./server": "./src/index.ts", "./tui": "./src/tui.ts" },
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit"

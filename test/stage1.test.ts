@@ -126,6 +126,9 @@ test("evaluate preserves native restrictions, reuses verdicts and retries techni
   const replies = ["broken", "REVIEW", "DENY: Outside scope", "ALLOW"]
   const prompts: string[] = []
   const ctx = {
+    rpc: { register: async () => ({ events: { emit() {} } }) },
+    plugin: { list: async () => ({ data: [] }) },
+    model: { list: async () => ({ data: [] }) },
     event: { async *subscribe() {} },
     permission: { hook: (_: string, callback: typeof evaluate) => { evaluate = callback } },
     shell: { hook: (_: string, callback: typeof create) => { create = callback } },

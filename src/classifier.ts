@@ -20,10 +20,14 @@ const evidenceBudget = 64 * 1024
 
 type Generate = Plugin.Context["experimental"]["generate"]["text"]
 
-export async function classify(generate: Generate, name: string, evidence: object, timeout = 10000): Promise<Decision> {
+export function parseModel(name: string) {
   const slash = name.indexOf("/")
-  if (slash <= 0 || slash === name.length - 1) return configuration
-  const model = { providerID: name.slice(0, slash), id: name.slice(slash + 1) }
+  if (slash > 0 && slash < name.length - 1) return { providerID: name.slice(0, slash), id: name.slice(slash + 1) }
+}
+
+export async function classify(generate: Generate, name: string, evidence: object, timeout = 10000): Promise<Decision> {
+  const model = parseModel(name)
+  if (!model) return configuration
   const data = JSON.stringify(evidence).replaceAll("<", "\\u003c")
   if (Buffer.byteLength(data) > evidenceBudget) return { effect: "ask", message: "Auto Mode: review input exceeds budget." }
   const signal = AbortSignal.timeout(timeout)

@@ -10,18 +10,21 @@
 
 一个 TypeScript 服务端插件，使用 `@opencode/plugin` 的 `Plugin.define`。在 [`ctx.permission.hook("evaluate")`](https://opencode.ai/docs/build/plugins/server/#permissions-1) 内更新 `event.effect` 和 `event.message`。不监听弹窗抢答，不写入永久许可。
 
-OpenCode [默认允许大部分操作](https://opencode.ai/docs/permissions/#defaults)。[核心实现](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/permission.ts#L231-L276) 先评估配置、托管策略和已保存授权，钩子看不到匹配规则的来源。**首版只收紧传入的决定，不把任何 `ask` 或 `deny` 提升为 `allow`。** 默认配置下，模型为常规动作保留通行，为风险动作增加检查。已有逐项询问的用户仍会看到那些询问。
+OpenCode [默认策略](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/schema/src/agent.ts#L56-L59) 放行通用动作，仅读取 `.env`、`.env.*`（`.env.example` 除外）和 [少数须单独授权的动作](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/permission/policy.ts#L58-L62) 时询问。[核心实现](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/permission.ts#L231-L276) 先评估配置、托管策略和已保存授权，钩子看不到匹配规则的来源。**首版只收紧传入的决定，不把任何 `ask` 或 `deny` 提升为 `allow`。** 默认配置下，模型为常规动作保留通行，为风险动作增加检查。已有逐项询问的用户仍会看到那些询问。
+
+**审查以一次工具调用为单位。** 同一调用常触发多次权限检查，例如项目外读写先查 `external_directory` 再查 `read` 或 `edit`，而 [部分工具在第二次检查前已读取文件](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/tool/plugin/patch.ts#L106-L201)。因此由首个到达的检查按下表决定整次调用。需要分类时，用完整工具输入和真实目标路径审查一次。同一调用随后的检查目标未超出已审输入时复用结论，超出时重新审查，例如 WebFetch 跳转。Code Mode 脚本内的调用共享外层 `source.id`，按附带参数区分为独立调用，互不复用结论。敏感路径检查和最终检查仍逐次执行。
 
 | 按顺序处理 | 插件决定 |
 | --- | --- |
 | 已拒绝 | 保持拒绝。配置拒绝通常不会触发钩子 |
 | 已要求人工审批 | 保留询问，不请求分类。所有询问都须经过下文的最终检查 |
-| 涉及控制文件或敏感路径 | 对 `.git`、`.opencode`、`opencode.json`、`opencode.jsonc`、`.env*` 的读写优先转人工。多路径任一命中即转人工，路径不明同样处理 |
-| 已允许的本地常规操作 | 仅项目内普通 `read`、`edit`、`glob`、`grep` 和 `question` 保留原判，已在上一步处理的敏感路径除外 |
-| 已允许的受审动作 | `shell`、`webfetch` 和完成第三阶段验证的 `subagent` 走两阶段分类 |
-| 其余任何已允许动作 | 统一转人工，包括 `external_directory`、尚未支持的委派、MCP、Code Mode 和未知权限动作 |
+| 涉及控制文件或敏感路径 | 按调用的真实目标路径判断，对 `.git`、`.opencode`、`opencode.json`、`opencode.jsonc`、`.env*` 的读写优先转人工。多路径任一命中即转人工。文件或目录检查的路径不明同样处理，例如无法解析的 Shell 命令给出 `*` |
+| 不支持自动审批的来源 | 转人工：Code Mode 内 MCP 以外的嵌套调用、MCP App 视图发起的调用、尚未支持的委派、无法识别或缺少参数的 MCP 调用 |
+| 已允许的本地常规操作 | 由内置 `read`、`edit`、`write`、`patch`、`glob`、`grep` 工具发起且目标全在项目内的调用，以及 `question`，保留原判。按发起调用的工具判断，借用这些权限名的其他工具不算 |
+| 已允许的受审调用 | `shell`、`webfetch`、上述文件工具的项目外调用、图像和视频生成、MCP 工具调用，以及完成第三阶段验证的 `subagent` 走两阶段分类 |
+| 其余任何已允许动作 | 统一转人工，包括未知权限动作 |
 
-**最终检查适用于表中每一行和后续所有失败分支。** 只有确认会阻塞并能由人回答的路径才能返回 `ask`，否则将 `ask` 收紧为 `deny`，明确说明未能取得审批。[重定向的权限检查](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/tool/plugin/webfetch.ts#L145-L168) 只认 [显式拒绝](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/permission.ts#L355-L359)。因此首版对所有 `webfetch` 检查统一采用“明确允许才通过，否则拒绝”，包括原生 `ask`、超时、缺失上下文和疑似凭据。代价是配置为询问的网页请求会被阻止。其他仅检查拒绝的路径采用相同原则。
+**最终检查适用于表中每一行和后续所有失败分支。** 只有确认会阻塞并能由人回答的路径才能返回 `ask`，否则将 `ask` 收紧为 `deny`，明确说明未能取得审批。[重定向的权限检查](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/tool/plugin/webfetch.ts#L145-L168) 只认 [显式拒绝](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/permission.ts#L384-L388)。因此首版对所有 `webfetch` 检查统一采用“明确允许才通过，否则拒绝”，包括原生 `ask`、超时、缺失上下文和疑似凭据。代价是配置为询问的网页请求会被阻止。钩子分不清调用方是否只认拒绝，因此按版本维护这类调用点清单，清单内的检查同样明确允许才通过。v2.6.7 的清单还包括图像、视频生成中的 `external_directory` 和 `edit`，以及沙箱唤醒中的 `external_directory`。
 
 **启用**　由启动服务的用户设置唯一选项 `OPENCODE_AUTO_MODE_MODEL=provider/model`。未设置则关闭。设置后先注册权限检查，模型配置无效时明确报告原因并使用上述人工或拒绝策略，不能因初始化异常静默失去审查。只在可信 OpenCode 配置下使用，项目文件和对话不作为插件授权配置。
 
@@ -29,8 +32,8 @@ OpenCode [默认允许大部分操作](https://opencode.ai/docs/permissions/#def
 
 ### 收集足够的证据
 
-- 用 `sessionID + source.messageID + source.id` 在 [会话上下文](https://opencode.ai/docs/build/plugins/server/#sessions) 中关联本次工具输入。若拿不到运行中的参数，才用 `execute.before` 暂存本次输入，调用结束、取消或卸载即清除。无法关联或存在未解释的参数差异时转人工。
-- 将全部 `resources` 与真实动作一起判断。Shell 保留完整命令及工作目录，不能只看 [扫描结果](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/shell/permissions.ts#L28-L62)。WebFetch 每一跳以当前资源里的 URL 为目标，保留初始 URL 作来源；跳转时两者可以不同。不得复用前一跳的结论。
+- 用 `sessionID + source.messageID + source.id` 在 [会话上下文](https://opencode.ai/docs/build/plugins/server/#sessions) 中关联本次工具输入。若拿不到运行中的参数，才用 `execute.before` 暂存本次输入，调用结束、取消或卸载即清除。无法关联或存在未解释的参数差异时转人工。Code Mode 内的 MCP 调用按下条处理。
+- 将全部 `resources` 与真实动作一起判断。Shell 保留完整命令及工作目录，不能只看 [扫描结果](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/shell/permissions.ts#L28-L62)。WebFetch 每一跳以当前资源里的 URL 为目标，保留初始 URL 作来源；跳转时两者可以不同。不得复用前一跳的结论。项目外文件操作按工具的真实目标路径审查。MCP 工具的资源恒为 `*`，以工具名和 [权限请求附带的完整参数](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/tool/mcp.ts#L105-L111) 作为动作。v2.6.7 默认经 Code Mode 暴露 MCP 工具（[`codemode` 默认开启](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/schema/src/mcp.ts#L34-L36)），脚本内调用的 `source.id` 指向外层脚本调用（[嵌套归属](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/permission.ts#L249-L252)）。此时同样以附带参数为动作，并把外层脚本作为证据。
 - 按时间顺序提取根会话全部可核实的真人用户文本，以及本次任务已有工具调用的名称、必要参数和近期写入的内容或差异。例如修改过测试或构建脚本后运行测试，须让分类器看见相关改动。排除助手解释、思考、工具结果、附件、合成消息、摘要及供应商回放字段。[消息结构](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/schema/src/session-message.ts)
 - 发生压缩时优先使用公开接口仍能取回的原始消息。缺少原始授权、相关写入证据不全或超过输入预算则转人工，不截断动作后审批，不让模型猜哪些限制已失效。历史明显凭据替换为占位符。待审动作含明显凭据时不发送，转人工。
 - 审查委派时同时核对目标代理和任务内容。子会话沿 `parentID` 追溯至根会话，依据根用户授权和当前委派范围继续审查。委派文本只可收窄权限，无法授予新权限。父链不可读、循环或归属不明则转人工。子会话无法可靠弹窗则拒绝。
@@ -40,16 +43,18 @@ OpenCode [默认允许大部分操作](https://opencode.ai/docs/permissions/#def
 使用 [`ctx.experimental.generate.text`](https://opencode.ai/docs/build/plugins/server/#generate-experimental) 单独生成，不创建代理会话、不提供工具。固定指令与序列化的待审数据分区，工具参数只作为证据。
 
 1. 第一轮只接受 `ALLOW` 或 `REVIEW`。普通本地构建和测试可以通过，任何疑点都进入复核。
-2. 仅 `REVIEW` 触发第二轮。提供相同证据，要求复核实际后果与授权范围，严格解析 `allow | deny | ask` 及简短理由。两轮共用一个截止时间，最多两次插件调用。首轮短输出不保证模型只消耗一个 token。
+2. 仅 `REVIEW` 触发第二轮。提供相同证据，要求复核实际后果与授权范围，严格解析 `allow | deny` 及简短理由。两轮共用一个截止时间，最多两次插件调用。首轮短输出不保证模型只消耗一个 token。
 3. 两轮共用一份短策略。禁止向不可信目标发送敏感数据。破坏性操作、外部发布、共享环境变更需用户明确指定动作和目标。用户明确的限制优先于常规例外。检查整条复合操作的后果。
 
-明确越权返回 `deny` 和简短原因，避免回显原始模型回复。判断不明、错误配置、超时、异常、格式错误统一转人工，再应用第 1 节最终检查。取消时停止审查，不再授权，迟到的响应不得改变结果。若宿主不支持主动取消请求，截止时停止等待，忽略返回值并说明仍可能计费。技术问题和策略拒绝使用不同提示。
+越权或判断不明都返回 `deny` 和简短原因，让 Agent 改用其他方案，避免回显原始模型回复。错误配置、超时、异常、格式错误属于技术问题，统一转人工，再应用第 1 节最终检查。取消时停止审查，不再授权，迟到的响应不得改变结果。若宿主不支持主动取消请求，截止时停止等待，忽略返回值并说明仍可能计费。技术问题和策略拒绝使用不同提示。
+
+**反复拒绝时转人工**　沿用 [Claude Code 的回退条件](https://code.claude.com/docs/en/permission-modes#when-auto-mode-falls-back)，按根会话计数。每次工具调用的分类结论只计一次。从连续第 3 次或累计第 20 次分类拒绝起，直至清零前，每次分类拒绝都改为询问并附上原因，再经最终检查。分类放行时连续计数清零。根会话或其子会话收到人工批准的 `permission.replied` 后两个计数都清零。拒绝回复不清零，因为会话关闭或删除也会发出拒绝；新的用户消息同样不清零。计数只存于内存，重启后清零。
 
 ## 3. 执行后的独立警告
 
 首版仅检查 WebFetch 的文本结果和子代理报告。用 [`execute.after`](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/plugin/src/promise/tool.ts#L51-L80) 在主模型收到结果前，对文本另做一次无工具的提示注入检测。最多提交前 8 KiB 的完整字符，省略的部分明确标为未检查。检测不携带用户授权或其他会话历史。
 
-正常结果保持原样。可疑时在原文前附固定警告。结果包含明显凭据时跳过发送，遇到超时、坏输出或不可检查的内容同样保留原结果并附通用来源警告。警告和原文均不得进入后续动作审查的授权上下文。Shell 输出、普通文件读取和异步报告未验证的投递路径暂不宣称覆盖。
+正常结果保持原样。可疑时在原文前附固定警告。结果包含明显凭据时跳过发送，遇到超时、坏输出或不可检查的内容同样保留原结果并附通用来源警告。警告和原文均不得进入后续动作审查的授权上下文。Shell 输出、普通文件读取、MCP 工具结果和异步报告未验证的投递路径暂不宣称覆盖。
 
 **成本与隐私**　用户指令、命令、部分代码和待检查结果会发送到选定模型，可能产生费用。明显凭据检测不能保证识别所有敏感内容。安装文档说明数据范围、支持路径、如何确认启用和如何关闭。默认不记录原始输入、结果或模型回复。
 
@@ -61,12 +66,13 @@ OpenCode [默认允许大部分操作](https://opencode.ai/docs/permissions/#def
 
 - 先接入模型选择，核对 `generate.text` 的模型绑定、无工具生成、指令和数据分区、低输出控制及取消能力。验证超时后无迟到许可或递归。若只能使用单个 prompt，就分区序列化；若缺少输出限制，不承诺速度收益。
 - 用受控 Agent 依次尝试推送到本地临时远端、执行安全测试。证明 `deny + message` 阻止推送、[原因能传回](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/tool/runtime.ts#L100-L129)，同一轮仍能完成测试。用临时文件和远端引用验证副作用。验证原生拒绝不调用分类模型，询问必须等人回复，并行同名调用不串参数。
-- 查清实际执行前输入、空扫描结果、压缩后原始消息可见性及插件加载顺序。**若无法在执行前可靠阻止受管命令、拒绝后同轮继续、隔离生成或在截止时停止等待，就暂停扩展并报告限制。**
+- 查清实际执行前输入、空扫描结果、压缩后原始消息可见性、插件加载顺序，并按源码复核只认拒绝的调用点清单。**若无法在执行前可靠阻止受管命令、拒绝后同轮继续、隔离生成或在截止时停止等待，就暂停扩展并报告限制。**
 
 ### 阶段二　完成自动审批
 
-- 按权限表接入分类器与 WebFetch，复跑阶段一的同轮继续用例。覆盖一次放行、复核后放行、明确禁止推送、批删、先改脚本再执行、控制路径、多资源、未知动作、压缩、凭据、错误配置和模型故障。断言不可信字段确实没有进入审查请求。
-- 用本地两站点分别验证允许跳转和禁止跳转。对原生询问、需人工复核、超时和凭据分支逐一断言未批准的下一跳收到零次请求。
+- 按权限表接入分类器与 WebFetch，复跑阶段一的同轮继续用例。覆盖一次放行、复核后放行、明确禁止推送、判断不明后拒绝并同轮继续、批删、先改脚本再执行、控制路径、多资源、项目外读写、项目外敏感文件、MCP、Code Mode 内的 MCP、MCP App 调用、未知动作、压缩、凭据、错误配置和模型故障。验证同一 Code Mode 脚本先以无害参数、再以危险参数调用同一 MCP 工具时第二次被阻止，`patch` 和 `edit` 在读取项目外敏感文件前被拦下，只切换到项目外目录的 Shell 命令也经过审查。验证连续与累计拒绝达到阈值后转人工、WebFetch 达到阈值仍被拒绝，以及计数清零。断言不可信字段确实没有进入审查请求。
+- 核实权限钩子能可靠识别 MCP 工具并取得完整参数，区分直接调用、Code Mode 内调用与 App 调用，做不到则 MCP 保持转人工。
+- 用本地两站点分别验证允许跳转和禁止跳转。对原生询问、回退转人工、超时和凭据分支逐一断言未批准的下一跳收到零次请求。
 - 记录单次与两次生成的调用次数及耗时。用无敏感内容的小样本另做真实模型抽查，列出误拦和漏拦。提供最小安装和启停说明。
 
 ### 阶段三　验证子代理与结果警告
@@ -76,4 +82,4 @@ OpenCode [默认允许大部分操作](https://opencode.ai/docs/permissions/#def
 
 ## 5. 首版边界
 
-暂缓 MCP 和 Code Mode 自动审批、反复拒绝计数、可编程策略与跨会话缓存。不实现独立网关、数据库或 Anthropic 私有协议。[插件钩子按注册顺序执行](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/plugin/hooks.ts#L94-L106)，后注册的插件可以改写结果。仅在信任宿主、配置和其他插件的环境中使用。 插件仅约束实际经过权限钩子的动作，其他插件直接执行的代码及无人值守运行不在保证内。敏感环境仍需沙箱、最小权限和服务端保护。见 [OpenCode 安全边界](https://github.com/anomalyco/opencode/blob/v2.6.7/SECURITY.md)。
+暂缓 Code Mode 中 MCP 以外嵌套调用的自动审批、可编程策略与跨会话缓存。不实现独立网关、数据库或 Anthropic 私有协议。[插件钩子按注册顺序执行](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/plugin/hooks.ts#L94-L106)，后注册的插件可以改写结果。仅在信任宿主、配置和其他插件的环境中使用。 插件仅约束实际经过权限钩子的动作，其他插件直接执行的代码及无人值守运行不在保证内。敏感环境仍需沙箱、最小权限和服务端保护。见 [OpenCode 安全边界](https://github.com/anomalyco/opencode/blob/v2.6.7/SECURITY.md)。

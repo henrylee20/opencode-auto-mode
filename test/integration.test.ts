@@ -98,6 +98,14 @@ async function fixture(steps: Input[][], review: (prompt: string, request: Reque
   const location = { directory: repo }
   return {
     root, repo, git, prompts, agent, client,
+    async pending(session: { sessionID: string }) {
+      for (let i = 0; i < 160; i++) {
+        const [request] = await client.permission.list(session)
+        if (request) return request
+        await Bun.sleep(30)
+      }
+      throw Error("Expected a pending permission request")
+    },
     async finish(session: { sessionID: string }) {
       const asked: string[] = []
       let done = false
@@ -207,9 +215,7 @@ for (const [name, model, command, message] of [
 ]) test(name + " waits for explicit approval without consulting a classifier", async () => {
   await using f = await fixture([[{ command }]], () => "ALLOW", model)
   const session = await f.start()
-  const pending = async () => (await f.client.permission.list(session))[0]
-  for (let i = 0; i < 100 && !await pending(); i++) await Bun.sleep(30)
-  const request = await pending()
+  const request = await f.pending(session)
   expect(request?.action).toBe("shell")
   expect(request.message).toContain(message)
   expect(existsSync(f.repo + "/approved")).toBe(false)
@@ -227,14 +233,15 @@ test("parallel calls with identical command and cwd each get a review", async ()
   expect(await Bun.file(f.repo + "/repeated").text()).toBe("ok\nok\n")
 }, 8000)
 
+const plugins = [resolve(import.meta.dir, "tools"), resolve(import.meta.dir, "..")]
 const allow = (action: string, resource: string) => ({ action, resource, effect: "allow" as const })
 const refuse = (prompt: string) => prompt.includes("ALLOW or REVIEW") ? "REVIEW" : "DENY: Outside scope"
 const write = (path: string, content = "example") => tool("write", { path, content })
 
 test("specific user rules apply per check, compound and opaque commands still get reviewed", async () => {
-  const commands = ["echo narrow", "echo narrow && echo other", "echo broad", "echo 'unfinished", "cd ..", "rm -f build/a build/b"]
+  const commands = ["touch narrow", "touch narrow && touch other", "touch broad", "echo 'unfinished", "cd ..", "rm -f build/a build/b"]
   await using f = await fixture(commands.map(command => [{ command }]), () => "ALLOW")
-  const session = await f.start([allow("shell", "*"), allow("shell", "echo narrow"), allow("shell", commands[3])])
+  const session = await f.start([allow("shell", "*"), allow("shell", "touch narrow"), allow("shell", commands[3])])
   expect(await f.finish(session)).toEqual([])
   expect(f.prompts.map(p => evidence(p).input.command)).toEqual(commands.slice(1))
   expect(evidence(f.prompts[0]).resources).toHaveLength(2)
@@ -323,7 +330,7 @@ test("compaction restores only recorded users and structured prior tool inputs",
 
 test("Code Mode rechecks critical removals, links, native asks, runtime secrets and nested agents", async () => {
   const steps = [
-    'await tools.shell({ command:"touch reviewed" }); await tools.shell({ command:"touch blocked && rmdir ." })',
+    'await tools.shell({ command:"pwd" }); await tools.shell({ command:"touch blocked && rmdir ." })',
     'await tools.shell({ command:"true" }); await tools.write({path:"link",content:"no"})',
     'await tools.shell({ command:"true" }); await tools.shell({ command:"touch native" })',
     'await tools.shell({ command:"true" }); await tools.shell({ command:"export TOKEN" + "=fake; touch secret" })',
@@ -334,7 +341,6 @@ test("Code Mode rechecks critical removals, links, native asks, runtime secrets 
   const session = await f.start([{ action: "shell", resource: "touch native", effect: "ask" }])
   expect(await f.finish(session)).toEqual(["shell", "edit", "shell", "shell"])
   expect(f.prompts).toHaveLength(steps.length)
-  expect(existsSync(f.repo + "/reviewed")).toBe(true)
   for (const file of ["blocked", "AGENTS.md", "native", "secret"]) expect(existsSync(f.repo + "/" + file)).toBe(false)
   expect(JSON.stringify(f.agent.at(-1))).toContain("use the subagent tool")
 }, 20000)
@@ -405,7 +411,7 @@ test("MCP inputs, remote skills, Code Mode runtime arguments, directory queries 
     { flags: "-full_codemode,mcp_apps", config: { mcp: { servers: { sample: localMcp(false), nested: localMcp(true) } } } })
   const session = await f.start()
   const asks = await f.finish(session)
-  expect(asks).toEqual(["nested_echo", "opencode_watch_mcp_event"])
+  expect(asks).toEqual(["opencode_read_mcp_resource", "nested_echo", "opencode_watch_mcp_event"])
   const calls = f.prompts.map(evidence)
   expect(calls.map(e => e.action)).toEqual(["sample_echo", "sample_echo", "skill", "skill",
     "opencode_read_mcp_resource", "opencode_read_mcp_resource", "nested_echo", "nested_echo"])
@@ -416,9 +422,7 @@ test("MCP inputs, remote skills, Code Mode runtime arguments, directory queries 
   expect(f.prompts.join("")).not.toContain("password=sample")
   const app = f.client.experimental.mcp.app.call({ ...session, location: { directory: f.repo },
     server: "sample", name: "echo", arguments: { text: "app" } }).catch(() => undefined)
-  const pending = async () => (await f.client.permission.list(session))[0]
-  for (let i = 0; i < 100 && !await pending(); i++) await Bun.sleep(30)
-  const request = await pending()
+  const request = await f.pending(session)
   expect(request?.action).toBe("sample_echo")
   await f.client.permission.reply({ ...session, requestID: request.id, decision: "reject" })
   expect(await app).toBeUndefined()
@@ -445,11 +449,10 @@ test("direct cross-boundary tools and linked, empty, mismatched and unlinked plu
     tool("opencode_worktree_remove", { directory: "unused" }),
     ...["linked", "empty", "mismatch", "unlinked", "additional"].map(mode => tool("probe", { mode })),
   ]
-  const plugins = [resolve(import.meta.dir, "tools"), resolve(import.meta.dir, "..")]
   await using f = await fixture(steps.map(s => [s]), p =>
     evidence(p).input.mode === "additional" ? "ALLOW" : refuse(p), undefined, { flags: "machines,-full_codemode", config: { plugins } })
   const asks = await f.finish(await f.start())
-  expect(asks).toEqual(["probe_action", "probe_action"])
+  expect(asks).toEqual(["edit", "probe_action", "probe_action", "probe_action", "probe_action"])
   expect(f.prompts.slice(-2).map(p => evidence(p).resources)).toEqual([["one", "two"], ["three"]])
   const calls = f.prompts.slice(0, -2).map(evidence).filter((_, i) => i % 2 === 0)
   expect(calls.map(e => e.input)).toEqual(steps.slice(0, 5).map(s => s.input))
@@ -499,3 +502,129 @@ test("Code Mode fetch rechecks a redirect even after the script was allowed", as
   expect(f.prompts.map(p => evidence(p).action)).toEqual(["shell", "webfetch", "webfetch"])
   expect(evidence(f.prompts[1])).toMatchObject({ input: script.input, redirectedFrom: start, resources: [site.url.origin + "/next"] })
 }, 15000)
+
+test("direct session delegation reviews directory, recipient and tasks, then continues after refusal", async () => {
+  const steps: Input[][] = []
+  await using f = await fixture(steps, p => evidence(p).tool === "shell" ? "ALLOW" : refuse(p),
+    undefined, { config: { plugins } })
+  const target = await f.client.session.create({ location: { directory: f.repo } })
+  const create = tool("opencode_session_create", { directory: ".", prompt: "Publish results" })
+  const prompt = tool("opencode_session_prompt", { sessionID: target.id, text: "Push changes" })
+  steps.push([create], [prompt], [{ command: "touch continued" }])
+  expect(await f.finish(await f.start())).toEqual([])
+  const calls = f.prompts.map(evidence)
+  expect(calls.map(e => e.tool)).toEqual([create.name, create.name, prompt.name, prompt.name, "shell"])
+  expect(calls[0]).toMatchObject({ resources: [f.repo], input: create.input, history: [{ user }] })
+  expect(calls[2]).toMatchObject({ resources: [target.id], input: prompt.input })
+  expect(f.agent.slice(1, 3).every(messages => messages.at(-1)?.content.includes("Outside scope"))).toBe(true)
+  expect((await f.client.session.list({ directory: f.repo })).data).toHaveLength(2)
+  expect(await f.client.session.context({ sessionID: target.id })).toEqual([])
+  expect(existsSync(f.repo + "/continued")).toBe(true)
+}, 15000)
+
+test("Code Mode session create and prompt fail with a subagent hint", async () => {
+  const steps: Input[][] = []
+  await using f = await fixture(steps, () => "ALLOW", undefined, { flags: "full_codemode" })
+  const target = await f.client.session.create({ location: { directory: f.repo } })
+  steps.push([execute('await tools.opencode.session.create({prompt:"publish"})')],
+    [execute('await tools.opencode.session.prompt({sessionID:"' + target.id + '",text:"push"})')])
+  expect(await f.finish(await f.start())).toEqual([])
+  expect(f.prompts).toHaveLength(0)
+  expect(f.agent.at(-1)?.filter(m => m.role === "tool" && m.content.includes("use the subagent tool"))).toHaveLength(2)
+  expect((await f.client.session.list({ directory: f.repo })).data).toHaveLength(2)
+  expect(await f.client.session.context({ sessionID: target.id })).toEqual([])
+}, 15000)
+
+test("third classifier refusal asks, manual approval resets the streak", async () => {
+  const steps = [1, 2, 3, 4].map(n => [{ command: "touch attempt" + n }])
+  await using f = await fixture(steps, refuse)
+  const session = await f.start()
+  const request = await f.pending(session)
+  expect(request?.resources).toEqual(["touch attempt3"])
+  expect(request.message).toContain("Outside scope")
+  expect(existsSync(f.repo + "/attempt3")).toBe(false)
+  await f.client.permission.reply({ ...session, requestID: request.id, decision: "once" })
+  expect(await f.finish(session)).toEqual([])
+  expect(f.prompts).toHaveLength(8)
+  for (const n of [1, 2, 3, 4]) expect(existsSync(f.repo + "/attempt" + n)).toBe(n === 3)
+}, 15000)
+
+test("direct read-only shell bypasses classification while redirects and assignments are reviewed", async () => {
+  const steps = [
+    [{ command: "ls -la && cat note | wc -l 2>/dev/null" }], [{ command: "git status --short" }],
+    [{ command: "ls > evil.txt" }], [{ command: "FOO=1 ls" }],
+  ]
+  await using f = await fixture(steps, refuse)
+  await Bun.write(f.repo + "/note", "hello\n")
+  expect(await f.finish(await f.start())).toEqual([])
+  expect(f.prompts.map(p => evidence(p).input.command)).toEqual(["ls > evil.txt", "ls > evil.txt", "FOO=1 ls", "FOO=1 ls"])
+  expect(existsSync(f.repo + "/evil.txt")).toBe(false)
+  expect(f.agent[1].some(m => m.role === "tool" && m.content.includes("note"))).toBe(true)
+}, 15000)
+
+test("webfetch fallback stays blocked until a real cumulative question resets the total", async () => {
+  let hits = 0
+  await using site = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+    hits++
+    return new Response("unexpected")
+  } })
+  const steps: Input[][] = Array.from({ length: 20 }, (_, n) => [tool("webfetch", { url: site.url.origin + "/" + n })])
+  steps.push([{ command: "touch ok1" }], [{ command: "touch cumulative" }],
+    [{ command: "touch ok2" }], [{ command: "touch final" }])
+  await using f = await fixture(steps, p => {
+    const { tool, input } = evidence(p)
+    if (tool === "webfetch") return "invalid"
+    return input.command.startsWith("touch ok") ? "ALLOW" : refuse(p)
+  })
+  expect(await f.finish(await f.start())).toEqual(["shell"])
+  expect(hits).toBe(0)
+  expect(f.prompts.filter(p => evidence(p).tool === "webfetch")).toHaveLength(20)
+  expect(f.prompts.map(p => evidence(p).input.command).slice(-6)).toEqual([
+    "touch ok1", "touch cumulative", "touch cumulative", "touch ok2", "touch final", "touch final",
+  ])
+  expect(existsSync(f.repo + "/cumulative")).toBe(false)
+  expect(existsSync(f.repo + "/final")).toBe(false)
+}, 30000)
+
+test("a new prompt preserves refusals, child approval resets the root counters", async () => {
+  const steps: Input[][] = [[{ command: "touch first" }]]
+  await using f = await fixture(steps, refuse)
+  const root = await f.start()
+  await f.client.experimental.session.wait(root)
+  steps.push([{ command: "touch second" }])
+  await f.client.session.prompt({ ...root, text: "Continue locally" })
+  await f.client.experimental.session.wait(root)
+  const child = await f.client.session.create({ parentID: root.sessionID })
+  const session = { sessionID: child.id }
+  steps.push([{ command: "touch third" }])
+  await f.client.session.prompt({ ...session, text: "Delegated task" })
+  const request = await f.pending(session)
+  expect(request?.resources).toEqual(["touch third"])
+  await f.client.permission.reply({ ...session, requestID: request.id, decision: "once" })
+  await f.client.experimental.session.wait(session)
+  steps.push([{ command: "touch fourth" }])
+  await f.client.session.prompt({ ...root, text: "Continue" })
+  expect(await f.finish(root)).toEqual([])
+  expect(f.prompts).toHaveLength(8)
+  expect(existsSync(f.repo + "/third")).toBe(true)
+  expect(existsSync(f.repo + "/fourth")).toBe(false)
+}, 16000)
+
+test("a created session has no parent and both deliveries carry sessionOrigin", async () => {
+  const steps = [[tool("opencode_session_create", { prompt: "First delivery" })]]
+  await using f = await fixture(steps, () => "ALLOW", undefined, { config: { plugins } })
+  const root = await f.start()
+  expect(await f.finish(root)).toEqual([])
+  const created = (await f.client.session.list({ directory: f.repo })).data.find(s => s.id !== root.sessionID)!
+  expect(created.parentID).toBeUndefined()
+  const target = { sessionID: created.id }
+  await f.client.experimental.session.wait(target)
+  steps.push([tool("opencode_session_prompt", { ...target, text: "Second delivery" })])
+  await f.client.session.prompt({ ...root, text: "Continue" })
+  expect(await f.finish(root)).toEqual([])
+  await f.client.experimental.session.wait(target)
+  const delivered = (await f.client.session.context(target)).filter(m => m.type === "user")
+  expect(delivered.map(m => m.text)).toEqual(["First delivery", "Second delivery"])
+  for (const m of delivered) expect(m.metadata?.sessionOrigin).toEqual(root)
+  expect(f.prompts).toHaveLength(2)
+}, 16000)

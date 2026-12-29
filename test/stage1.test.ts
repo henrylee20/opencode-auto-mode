@@ -118,13 +118,15 @@ test("unsupported shells require approval only for commands containing rm or rmd
 test("evaluate preserves native restrictions, reuses verdicts and retries technical failures", async () => {
   const { default: plugin } = await import("../src/index")
   const previous = process.env.OPENCODE_AUTO_MODE_MODEL
+  const project = process.cwd()
   const source = { type: "tool", messageID: "message", id: "call" }
-  const base = { source, sessionID: "session", action: "shell", effect: "allow", resources: ["pwd"] }
+  const base = { source, sessionID: "session", action: "shell", effect: "allow", resources: ["true"] }
   let evaluate!: (event: typeof base) => Promise<void>
   let create!: (event: typeof invocation & { env: object }) => void
   const replies = ["broken", "REVIEW", "DENY: Outside scope", "ALLOW"]
   const prompts: string[] = []
   const ctx = {
+    event: { async *subscribe() {} },
     permission: { hook: (_: string, callback: typeof evaluate) => { evaluate = callback } },
     shell: { hook: (_: string, callback: typeof create) => { create = callback } },
     tool: { hook() {} },
@@ -133,14 +135,14 @@ test("evaluate preserves native restrictions, reuses verdicts and retries techni
     location: { project: { directory: project } },
     session: {
       hook() {},
-      get: async () => ({ location: { directory: project } }),
+      get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, location: { directory: project } }),
       context: async () => [
         { type: "user", text: "human" },
         { type: "user", text: "forwarded", metadata: { sessionOrigin: {} } },
         { type: "synthetic", text: "synthetic" },
         { type: "assistant", id: "message", content: [
           { type: "text", text: "assistant" },
-          { type: "tool", name: "shell", id: "call", state: { status: "running", input: { command: "pwd" } } },
+          { type: "tool", name: "shell", id: "call", state: { status: "running", input: { command: "true" } } },
         ] },
       ],
     },
@@ -160,7 +162,7 @@ test("evaluate preserves native restrictions, reuses verdicts and retries techni
     else process.env.OPENCODE_AUTO_MODE_MODEL = previous
   }
 
-  const shell = { ...invocation, env: { OPENCODE_SESSION_ID: base.sessionID } }
+  const shell = { ...invocation, cwd: project, command: "true", env: { OPENCODE_SESSION_ID: base.sessionID } }
   create(shell)
   for (const change of [{ effect: "ask" }, { effect: "deny" }]) {
     const event = { ...base, ...change }
@@ -171,9 +173,10 @@ test("evaluate preserves native restrictions, reuses verdicts and retries techni
   await evaluate(unknown)
   expect(unknown.effect).toBe("ask")
   expect(prompts).toHaveLength(0)
+  create({ ...shell, env: { OPENCODE_SESSION_ID: "errors" } })
   for (const failure of [spyOn(ctx.session, "context"), spyOn(ctx.vcs, "get")]) {
     failure.mockRejectedValueOnce(new Error("unavailable"))
-    const event = { ...base }
+    const event = { ...base, sessionID: "errors" }
     await evaluate(event)
     failure.mockRestore()
     expect(event).toMatchObject(technical)

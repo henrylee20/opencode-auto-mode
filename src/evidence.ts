@@ -100,21 +100,29 @@ export async function track(ctx: Plugin.Context) {
   }
 }
 
-export async function background(ctx: Plugin.Context, session: SessionInfo, messages: Messages, source: Source) {
-  const entries = await history(ctx, session, messages, source)
-  if (!entries) return
-  const seen = new Set([session.id])
+export async function lineage(ctx: Plugin.Context, session: SessionInfo) {
+  const chain = [session]
   while (session.parentID) {
     const sessionID = session.parentID
-    if (seen.has(sessionID)) return
-    seen.add(sessionID)
+    if (chain.some(s => s.id === sessionID)) return
     session = await ctx.session.get({ sessionID })
-    const parent = await history(ctx, session, await ctx.session.context({ sessionID }))
+    chain.push(session)
+  }
+  return chain
+}
+
+export async function background(ctx: Plugin.Context, session: SessionInfo, messages: Messages, source: Source) {
+  const chain = await lineage(ctx, session)
+  if (!chain) return
+  const entries = await history(ctx, session, messages, source)
+  if (!entries) return
+  for (const ancestor of chain.slice(1)) {
+    const parent = await history(ctx, ancestor, await ctx.session.context({ sessionID: ancestor.id }))
     if (!parent) return
     entries.unshift(...parent)
   }
-  if (ctx.location.workspaceID) return scrub({ history: entries, vcs: "unavailable" })
-  const { provider, branch } = (await ctx.vcs.get()).data
-  const vcs = provider ? { provider, branch: branch.current, changes: (await ctx.vcs.status()).data } : "unavailable"
-  return scrub({ history: entries, vcs })
+  const root = chain.at(-1)!.id
+  const { provider, branch } = ctx.location.workspaceID ? {} : (await ctx.vcs.get()).data
+  const vcs = provider ? { provider, branch: branch?.current, changes: (await ctx.vcs.status()).data } : "unavailable"
+  return { root, evidence: scrub({ history: entries, vcs }) }
 }

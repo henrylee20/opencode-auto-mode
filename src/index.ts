@@ -1,13 +1,16 @@
 import { Plugin } from "@opencode/plugin"
 import type { PermissionEvaluation } from "@opencode/plugin/promise/permission"
 import type { ShellCreateBefore } from "@opencode/plugin/promise/shell"
+import { homedir } from "node:os"
 import { resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { classify, technical, type Decision } from "./classifier"
-import { background, credentials, locate, scrub, track } from "./evidence"
+import { background, credentials, lineage, locate, scrub, track } from "./evidence"
 import { explicitlyAllowed, remotePath } from "./rules"
 import { criticalRemoval, pair, pairNested, type Invocation } from "./shell"
-import { decide, finalize, targets } from "./table"
+import { Fallback } from "./fallback"
+import { readOnly } from "./readonly"
+import { decide, delegations, finalize, targets } from "./table"
 
 const manual: Decision = { effect: "ask", message: "Auto Mode: manual approval required." }
 const critical: Decision = { effect: "ask", message: "Auto Mode: possible critical path removal. Manual approval required." }
@@ -29,6 +32,27 @@ export default Plugin.define({
     const shells = new Map<string, Invocation>()
     const decisions = new Map<string, { targets: string[]; result: Promise<Decision> }>()
     const instructions = await track(ctx)
+    const fallback = new Fallback()
+
+    const rootOf = (sessionID: string) => ctx.session.get({ sessionID })
+      .then(session => lineage(ctx, session)).then(chain => chain?.at(-1)?.id)
+      .catch(() => undefined)
+
+    async function failed(sessionID: string) {
+      const root = await rootOf(sessionID)
+      return root ? fallback.review(root, technical) : technical
+    }
+
+    async function permissions() {
+      for await (const event of ctx.event.subscribe({ types: ["permission.asked", "permission.replied"] })) {
+        if (event.type === "permission.replied" && event.data.reply === "reject") continue
+        const root = await rootOf(event.data.sessionID)
+        if (!root) continue
+        if (event.type === "permission.asked") fallback.asked(root, event.data.message)
+        else fallback.replied(root, event.data.reply)
+      }
+    }
+    permissions().catch(() => {})
 
     // OpenCode fills in the session ID and resolves cwd on this object before assert.
     await ctx.shell.hook("create.before", event => {
@@ -81,12 +105,19 @@ export default Plugin.define({
         (tool === "shell" && action === "shell" && resources.some(slice => !invocation?.command.includes(slice)))
       ))
       const actionData = {
-        tool, input, action, resources, runtime: metadata?.input, cwd: directory, ...invocation,
+        tool, input, action, resources, runtime: delegations.has(action) ? undefined : metadata?.input, cwd: directory, ...invocation,
         cd: metadata?.cd, redirectedFrom: metadata?.redirectedFrom,
         paths: files.requested, resolved: files.resolved,
       }
+      if (action === "opencode_session_create") {
+        const target = typeof input.directory === "string" ? input.directory.trim() : "."
+        actionData.resources = [resolve(session.location.directory, target.replace(/^~(?=\/|$)/, homedir()))]
+      }
+      if (action === "opencode_session_prompt") actionData.resources = [String(input.sessionID)]
       const result = decide(event, {
         tool, explicit, ...files, mismatch, critical: removal,
+        readOnly: tool === "shell" && !!invocation && !explicit && !metadata?.reason &&
+          await readOnly(invocation, project, remote).catch(() => false),
         secret: credentials([actionData, metadata]),
       })
       if (result === "ask") return finish(removal ? critical : manual)
@@ -102,20 +133,33 @@ export default Plugin.define({
       const review = async () => {
         const info = await background(ctx, session, messages, source)
         if (!info) return manual
-        return classify(ctx.experimental.generate.text, model, {
-          ...info, instructions: scrub(context.files), project, ...actionData,
+        const result = await classify(ctx.experimental.generate.text, model, {
+          ...info.evidence, instructions: scrub(context.files), project, ...actionData,
         })
+        return fallback.review(info.root, result)
       }
-      const promise = review().catch(() => technical)
+      const promise = review().catch(() => failed(sessionID))
       if (!redirect) decisions.set(id, { targets: scope, result: promise })
       const decision = await promise
       if ((decision === technical || decision.effect === "ask") && decisions.get(id)?.result === promise) decisions.delete(id)
       return finish(decision)
     }
 
+    await ctx.tool.hook("execute.before", async event => {
+      if (!delegations.has(event.tool) || (event.info && event.info.options?.namespace !== "opencode.session")) return
+      if (event.codemode) throw new Error(nestedAgent.message)
+      const { sessionID, agent, messageID, id } = event
+      const result = await evaluate({
+        sessionID, agent, action: event.tool, effect: "allow", resources: [],
+        metadata: { input: event.input }, source: { type: "tool", messageID, id },
+      }).catch(() => failed(sessionID))
+      if (result.effect !== "allow") throw new Error(result.message)
+    })
+
     await ctx.permission.hook("evaluate", async event => {
       if (event.effect === "deny") return
-      Object.assign(event, await evaluate(event).catch(() => finalize(technical, event, undefined, workspace)))
+      const decision = await evaluate(event).catch(async () => finalize(await failed(event.sessionID), event, undefined, workspace))
+      Object.assign(event, decision)
     })
   },
 })

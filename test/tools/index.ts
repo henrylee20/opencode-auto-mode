@@ -5,7 +5,7 @@ export default Plugin.define({
   async setup(ctx) {
     await ctx.tool.transform(editor => {
       // Expose the same built-ins directly so the source is the tool, not execute.
-      for (const id of ["cd", "machine_forward", "opencode_worktree_remove"]) {
+      for (const id of ["cd", "machine_forward", "opencode_worktree_remove", "opencode_session_create", "opencode_session_prompt"]) {
         editor.update(id, info => { info.options = { ...info.options, codemode: false } })
       }
       editor.add({

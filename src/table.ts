@@ -25,7 +25,7 @@ export function protectedPath(path: string, instructions: string[]) {
 }
 
 // A new file or the destination of a dangling link need not exist yet.
-async function destination(path: string, depth = 0): Promise<string> {
+export async function destination(path: string, depth = 0): Promise<string> {
   if (depth > 40) throw Error("Symlink loop")
   if (dirname(path) === path) return path
   const parent = await destination(dirname(path), depth)
@@ -72,6 +72,7 @@ export async function targets(event: Request, tool: string, input: Record<string
 type Facts = {
   tool?: string
   explicit?: boolean
+  readOnly?: boolean
   critical?: boolean
   protected?: boolean
   external?: boolean
@@ -88,9 +89,10 @@ export function decide({ action, effect, resources }: Request, f: Facts) {
     (action === "skill" && ["read", "skill"].includes(tool) && resources.length === 1)
   if (effect === "deny" || (tool === "execute" && action === "subagent")) return "deny"
   if (effect === "ask" || !tool || f.mismatch || f.secret || f.critical || f.linked || action === "opencode_watch_mcp_event") return "ask"
-  return !f.protected && (f.explicit || routine) ? "allow" : "classify"
+  return !f.protected && (f.explicit || f.readOnly || routine) ? "allow" : "classify"
 }
 
+export const delegations = new Set(["opencode_session_create", "opencode_session_prompt"])
 const media = new Set(["generate_image", "generate_video"])
 const automation = new Set(["automation_create", "automation_update"])
 const unconfirmed: Decision = { effect: "deny", message: "Auto Mode: could not obtain approval for this request." }
@@ -98,7 +100,7 @@ const unconfirmed: Decision = { effect: "deny", message: "Auto Mode: could not o
 export function finalize(result: Decision, { action, resources, metadata }: Request, tool?: string, workspace = false) {
   if (result.effect !== "ask") return result
   const preflight = resources[0] === "*" && !metadata && (!tool || tool === "execute")
-  const denyOnly = action === "webfetch" || (action !== "opencode_watch_mcp_event" && automation.has(tool ?? "")) || preflight ||
+  const denyOnly = delegations.has(action) || action === "webfetch" || (action !== "opencode_watch_mcp_event" && automation.has(tool ?? "")) || preflight ||
     (action === "external_directory" && (workspace || resources.some(path => remotePath.test(path)))) ||
     (["edit", "external_directory"].includes(action) && (media.has(tool ?? "") || (!metadata && (!tool || tool === "execute"))))
   return denyOnly ? unconfirmed : result

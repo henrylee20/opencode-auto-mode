@@ -25,12 +25,12 @@ function key(sessionID: string, source: { messageID: string; id: string }) {
 export default Plugin.define({
   id: rpc.id,
   async setup(ctx) {
-    const model = process.env.OPENCODE_AUTO_MODE_MODEL
+    const model = ctx.options.model
     let check: Promise<string[]> | undefined
     const registration = await ctx.rpc.register(rpc, {
-      status: async () => ({ enabled: !!model, warnings: check ? await check : null }),
+      status: async () => ({ enabled: model !== undefined, warnings: check ? await check : null }),
     })
-    if (!model) return
+    if (model === undefined) return
 
     const project = ctx.location.project.directory
     const workspace = !!ctx.location.workspaceID

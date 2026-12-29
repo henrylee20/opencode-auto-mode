@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test"
 import { homedir } from "node:os"
-import { classify, technical } from "../src/classifier"
+import { classify, parseModel, technical } from "../src/classifier"
 import { criticalRemoval, pair } from "../src/shell"
 
 const model = "local/vendor/reviewer"
@@ -48,6 +48,7 @@ test("only a short policy reason is returned, malformed replies and exceptions f
 })
 
 test("invalid model configuration needs approval", async () => {
+  for (const value of [false, 42, {}, "", "provider/", "/model"]) expect(parseModel(value)).toBeUndefined()
   for (const _tag of ["Generate.ModelNotFoundError", "Generate.UnsupportedModelError"]) {
     expect((await classify(async () => { throw { _tag } }, model, evidence)).effect).toBe("ask")
   }
@@ -117,7 +118,6 @@ test("unsupported shells require approval only for commands containing rm or rmd
 
 test("evaluate preserves native restrictions, reuses verdicts and retries technical failures", async () => {
   const { default: plugin } = await import("../src/index")
-  const previous = process.env.OPENCODE_AUTO_MODE_MODEL
   const project = process.cwd()
   const source = { type: "tool", messageID: "message", id: "call" }
   const base = { source, sessionID: "session", action: "shell", effect: "allow", resources: ["true"] }
@@ -126,6 +126,7 @@ test("evaluate preserves native restrictions, reuses verdicts and retries techni
   const replies = ["broken", "REVIEW", "DENY: Outside scope", "ALLOW"]
   const prompts: string[] = []
   const ctx = {
+    options: { model },
     rpc: { register: async () => ({ events: { emit() {} } }) },
     plugin: { list: async () => ({ data: [] }) },
     model: { list: async () => ({ data: [] }) },
@@ -154,16 +155,9 @@ test("evaluate preserves native restrictions, reuses verdicts and retries techni
       return { text: replies.shift() }
     } } },
   } as unknown as Parameters<typeof plugin.setup>[0]
-  try {
-    delete process.env.OPENCODE_AUTO_MODE_MODEL
-    await plugin.setup(ctx)
-    expect(evaluate).toBeUndefined()
-    process.env.OPENCODE_AUTO_MODE_MODEL = model
-    await plugin.setup(ctx)
-  } finally {
-    if (previous === undefined) delete process.env.OPENCODE_AUTO_MODE_MODEL
-    else process.env.OPENCODE_AUTO_MODE_MODEL = previous
-  }
+  await plugin.setup({ ...ctx, options: {} })
+  expect(evaluate).toBeUndefined()
+  await plugin.setup(ctx)
 
   const shell = { ...invocation, cwd: project, command: "true", env: { OPENCODE_SESSION_ID: base.sessionID } }
   create(shell)

@@ -14,13 +14,14 @@ Reply on one line with ALLOW or DENY: <brief reason>. Do not quote the evidence.
 
 export type Decision = { effect: "allow" | "deny" | "ask"; message?: string }
 export const technical: Decision = { effect: "deny", message: "Auto Mode: technical failure during review. Action blocked." }
-const configuration: Decision = { effect: "ask", message: "Auto Mode: check OPENCODE_AUTO_MODE_MODEL. Manual approval required." }
+const configuration: Decision = { effect: "ask", message: "Auto Mode: check the model plugin option (provider/model). Manual approval required." }
 
 const evidenceBudget = 64 * 1024
 
 export type Generate = Plugin.Context["experimental"]["generate"]["text"]
 
-export function parseModel(name: string) {
+export function parseModel(name: unknown) {
+  if (typeof name !== "string") return
   const slash = name.indexOf("/")
   if (slash > 0 && slash < name.length - 1) return { providerID: name.slice(0, slash), id: name.slice(slash + 1) }
 }

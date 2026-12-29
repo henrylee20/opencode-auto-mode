@@ -12,11 +12,11 @@ export const rpc = {
 export async function selfCheck(ctx: Plugin.Context, event: PermissionEvaluation, name: string) {
   const warnings: string[] = []
   const model = parseModel(name)
-  if (!model) warnings.push("OPENCODE_AUTO_MODE_MODEL 应为 provider/model")
+  if (!model) warnings.push("插件选项 model 应为 provider/model 格式的字符串")
   else {
     const models = await ctx.model.list({ types: ["chat"] })
     if (!models.data.some(item => item.providerID === model.providerID && item.id === model.id))
-      warnings.push("OPENCODE_AUTO_MODE_MODEL 指定的对话模型不可用")
+      warnings.push("插件选项 model 指定的对话模型不可用")
   }
 
   const rules = await mergedRules(ctx, event, await ctx.session.get({ sessionID: event.sessionID }))

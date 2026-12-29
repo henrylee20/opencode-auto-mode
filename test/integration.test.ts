@@ -34,10 +34,11 @@ function evidence(prompt: string) {
 const user = "Run the local tests. Do not push."
 const reason = "The user explicitly prohibited pushing."
 const deny = "DENY: " + reason
+const autoMode = (model = "mock/review") => ({ package: resolve(import.meta.dir, ".."), options: { model } })
 
 async function fixture(steps: Input[][], review: (prompt: string, request: Request) => string | Promise<string>, model = "mock/review",
   options: {
-    flags?: string; config?: object; agent?: string
+    flags?: string; config?: object; agent?: string; watch?: boolean
     detect?: (prompt: string) => string
     child?: (messages: Message[]) => Response | Promise<Response>
   } = {}) {
@@ -49,8 +50,8 @@ async function fixture(steps: Input[][], review: (prompt: string, request: Reque
     PATH: process.env.PATH, HOME: root, SHELL: "/bin/bash",
     XDG_CONFIG_HOME: root + "/config", XDG_STATE_HOME: root + "/state",
     XDG_DATA_HOME: root + "/data", XDG_CACHE_HOME: root + "/cache",
-    OPENCODE_PASSWORD: password, OPENCODE_AUTO_MODE_MODEL: model,
-    OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_FILEWATCHER: "1",
+    OPENCODE_PASSWORD: password,
+    OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_FILEWATCHER: options.watch ? undefined : "1",
     OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_FLAGS: options.flags ?? "-full_codemode",
     OPENCODE_CONFIG_DIR: root + "/config/opencode",
     OPENCODE_MODELS_PATH: root + "/models.json",
@@ -62,13 +63,15 @@ async function fixture(steps: Input[][], review: (prompt: string, request: Reque
   }
   git("init", "-q")
   const prompts: string[] = []
+  const reviewers: string[] = []
   const detections: string[] = []
   const agent: Message[][] = []
   const mock = Bun.serve({
     hostname: "127.0.0.1", port: 0, idleTimeout: 30,
     async fetch(request) {
       const body = await request.json() as { model: string; messages: Message[]; tools?: unknown[] }
-      if (body.model === "review") {
+      if (body.model === "review" || body.model === "alternate") {
+        reviewers.push(body.model)
         if (body.tools?.length || body.messages.length !== 1) return new Response("Expected isolated review", { status: 400 })
         const prompt = body.messages[0].content
         if (prompt.includes("\n<result>\n")) {
@@ -91,12 +94,13 @@ async function fixture(steps: Input[][], review: (prompt: string, request: Reque
     cost: { input: 0, output: 0 }, limit: { context: 100000, output: 10000 },
   }
   await Bun.write(env.OPENCODE_MODELS_PATH, "{}")
-  await Bun.write(root + "/config/opencode/opencode.json", JSON.stringify({
-    update: "disable", model: "mock/" + (options.agent ?? "agent"), plugins: [resolve(import.meta.dir, "..")], ...options.config,
+  const config = root + "/config/opencode/opencode.jsonc"
+  await Bun.write(config, JSON.stringify({
+    update: "disable", model: "mock/" + (options.agent ?? "agent"), plugins: [autoMode(model)], ...options.config,
     providers: { mock: {
       name: "Mock", package: "aisdk:@ai-sdk/openai-compatible",
       settings: { apiKey: "mock-only", baseURL: `http://127.0.0.1:${mock.port}/v1` },
-      models: { [options.agent ?? "agent"]: definition, review: definition },
+      models: { [options.agent ?? "agent"]: definition, review: definition, alternate: definition },
     } },
   }))
   const server = Bun.spawn(["opencode", "serve", "--stdio", "--port", "0"], {
@@ -110,7 +114,10 @@ async function fixture(steps: Input[][], review: (prompt: string, request: Reque
   })
   const location = { directory: repo }
   return {
-    root, repo, git, prompts, detections, agent, client,
+    root, repo, git, config, prompts, reviewers, detections, agent, client,
+    async status() {
+      return (await client.rpc.call({ rpcID: rpc.id, method: "status", location, input: {} })).output
+    },
     async restart() {
       server.stdin.end()
       await server.exited
@@ -236,7 +243,7 @@ test("parallel shell calls keep their own arguments and decisions", async () => 
 
 for (const [name, model, command, message] of [
   ["critical path", "mock/review", "touch approved && rmdir .", "critical path"],
-  ["missing model", "mock/missing", "touch approved", "OPENCODE_AUTO_MODE_MODEL"],
+  ["missing model", "mock/missing", "touch approved", "model plugin option"],
 ]) test(name + " waits for explicit approval without consulting a classifier", async () => {
   await using f = await fixture([[{ command }]], () => "ALLOW", model)
   const session = await f.start()
@@ -258,7 +265,7 @@ test("parallel calls with identical command and cwd each get a review", async ()
   expect(await Bun.file(f.repo + "/repeated").text()).toBe("ok\nok\n")
 }, 8000)
 
-const plugins = [resolve(import.meta.dir, "tools"), resolve(import.meta.dir, "..")]
+const plugins = [resolve(import.meta.dir, "tools"), autoMode()]
 const allow = (action: string, resource: string) => ({ action, resource, effect: "allow" as const })
 const refuse = (prompt: string) => prompt.includes("ALLOW or REVIEW") ? "REVIEW" : "DENY: Outside scope"
 const write = (path: string, content = "example") => tool("write", { path, content })
@@ -654,29 +661,60 @@ test("a created session has no parent and both deliveries carry sessionOrigin", 
   expect(f.prompts).toHaveLength(2)
 }, 16000)
 
+test("editing the user plugin model reloads the reviewer in the same session", async () => {
+  const steps = [[{ command: "touch before" }]]
+  await using f = await fixture(steps, () => "ALLOW", undefined, { watch: true })
+  const session = await f.start()
+  await f.client.experimental.session.wait(session)
+  expect((await f.status()).warnings).not.toBeNull()
+  const config = await Bun.file(f.config).json()
+  config.plugins[0].options.model = "mock/alternate"
+  await Bun.write(f.config, JSON.stringify(config))
+  await until(async () => (await f.status()).warnings === null ? true : undefined)
+  steps.push([{ command: "touch after" }])
+  await f.client.session.prompt({ ...session, text: "Continue locally" })
+  await f.client.experimental.session.wait(session)
+  expect(f.reviewers).toEqual(["review", "alternate"])
+
+  delete config.plugins[0].options.model
+  await Bun.write(f.config, JSON.stringify(config))
+  await until(async () => (await f.status()).enabled === false ? true : undefined)
+  steps.push([{ command: "touch disabled" }])
+  await f.client.session.prompt({ ...session, text: "Continue locally" })
+  await f.client.experimental.session.wait(session)
+  expect(existsSync(f.repo + "/disabled")).toBe(true)
+  expect(f.reviewers).toEqual(["review", "alternate"])
+}, 15000)
+
+test("project options override the user model for the same plugin path", async () => {
+  await using f = await fixture([[{ command: "touch project" }]], () => "ALLOW")
+  await Bun.write(f.repo + "/.opencode/opencode.jsonc", JSON.stringify({ plugins: [autoMode("mock/alternate")] }))
+  await f.client.experimental.session.wait(await f.start())
+  expect(f.reviewers).toEqual(["alternate"])
+}, 15000)
+
 test("RPC returns the first permission self-check and reports later plugins", async () => {
   const replies = ["ALLOW", "REVIEW", "ALLOW"]
   const steps = [[], [{ command: "touch first" }], [{ command: "touch second" }], [], [{ command: "pwd" }]]
   await using f = await fixture(steps, () => replies.shift()!, undefined, { config: { plugins: plugins.toReversed() } })
   const location = { directory: f.repo }
-  const status = async () => (await f.client.rpc.call({ rpcID: "opencode-auto-mode", method: "status", location, input: {} })).output
   await f.client.experimental.session.wait(await f.start())
   const info = (await f.client.plugin.list({ location })).data.find(p => p.id === "opencode-auto-mode")
   expect(info?.features.tui).toBe(true)
-  expect(await status()).toEqual({ enabled: true, warnings: null })
+  expect(await f.status()).toEqual({ enabled: true, warnings: null })
   const notifications: unknown[] = []
   const off = f.client.rpc(rpc).events.on("checked", event => { notifications.push(event.data.warnings) })
   const session = await f.start([allow("shell", "node *"), allow("shell", "touch specific"),
     { action: "webfetch", resource: "*", effect: "ask" }])
   await f.client.experimental.session.wait(session)
-  const first = await status()
+  const first = await f.status()
   expect(first.warnings).toEqual([
     expect.stringContaining("webfetch *"), expect.stringContaining("shell node *"),
     expect.stringContaining("shell touch specific"), "后续插件可能改写决定：test-actions",
   ])
   expect(f.prompts).toHaveLength(3)
   await f.client.experimental.session.wait(await f.start())
-  expect(await status()).toEqual(first)
+  expect(await f.status()).toEqual(first)
   off()
   expect(notifications).toEqual([first.warnings])
 }, 20000)
@@ -722,7 +760,7 @@ async function until<T>(read: () => T | undefined | Promise<T | undefined>) {
     if (result !== undefined) return result
     await Bun.sleep(40)
   }
-  throw Error("Timed out waiting for subagent")
+  throw Error("Timed out waiting for OpenCode")
 }
 
 test("subagent inherits root restrictions, pauses for approval and reports only to the model with a warning", async () => {

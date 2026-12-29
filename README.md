@@ -3,17 +3,26 @@
 给 OpenCode v2.6.7 的交互会话加一道执行前审查，借鉴 [Claude Code Auto Mode](https://code.claude.com/docs/en/permission-modes) 的两阶段分类。比如要求“修复测试，先别推送”时，审查模型可以拦下推送并告诉 Agent 原因，让它在同一轮继续跑测试。
 
 > **只配合 JS TUI 默认的 `prompt` 逐项询问模式使用。**
-> 不要在 `cli.json` 或 `OPENCODE_CLI_CONFIG_CONTENT` 中把 `session.permissions` 设为 `autoaccept`。不要用 `--auto`、`--yolo`、`--dangerously-skip-permissions` 启动 TUI 或 `opencode run`，包括 `opencode run --auto`。关闭桌面端自动接受。
+> 不要在 `cli.json` 或启动时传入的 CLI 配置中把 `session.permissions` 设为 `autoaccept`。不要用 `--auto`、`--yolo`、`--dangerously-skip-permissions` 启动 TUI 或 `opencode run`，包括 `opencode run --auto`。关闭桌面端自动接受。
 > [真实 TUI 实测](docs/stage1-findings.md)中，同一请求在 `prompt` 下等到按键才写入文件，`autoaccept` 下无人按键就写入了文件。插件的告警不会关闭自动接受。
 
 ## 安装和启停
 
-1. 在插件目录运行 `bun install --frozen-lockfile`。将该目录的绝对路径加入用户配置 `~/.config/opencode/opencode.json` 的 `plugins` 数组，尽量放在其他插件之后。一个目录同时提供服务端和 TUI 入口。
-2. 将下方的 `provider/model` 换成 OpenCode 已配置的对话模型，在启动**服务端**的环境中设置。用独立进程试用可运行 `OPENCODE_AUTO_MODE_MODEL=provider/model opencode --standalone`。
-3. 在 TUI 用 `/plugins` 确认加载。首次权限检查时，Auto Mode 检查模型，逐条列出整类询问和非内置放行规则，并提示后加载的非内置服务端插件。可用客户端 RPC `opencode-auto-mode` 的 `status` 方法核对 `enabled`，`warnings` 在首次检查前为 `null`，之后缓存首次检查结果。
-4. 关闭时运行 `unset OPENCODE_AUTO_MODE_MODEL`。使用常驻服务时，启停或改模型后都要重启服务。
+在插件目录运行 `bun install --frozen-lockfile`。将下面的条目加入用户配置 `~/.config/opencode/opencode.jsonc` 的 `plugins` 数组末尾。把 `package` 换成插件目录的绝对路径，把 `model` 换成 OpenCode 已配置的对话模型。
 
-**不可信仓库**里的项目配置也能直接放行具体操作。启动服务前设置 `OPENCODE_CONFIG_PROJECT_DISABLE=1` 可禁用项目配置，同时停用项目指令文件。后加载的插件仍可改写决定，只使用可信插件。
+```jsonc
+{
+  "plugins": [
+    { "package": "/path/to/opencode-auto-mode", "options": { "model": "provider/model" } }
+  ]
+}
+```
+
+- **确认启用**　在 TUI 用 `/plugins` 确认加载，用客户端 RPC `opencode-auto-mode` 的 `status` 方法核对 `enabled`。首次权限检查后，`warnings` 会缓存模型、权限规则和后续非内置插件的自检结果。
+- **更换模型**　修改 `options.model` 并保存。v2.6.7 默认开启文件监听，插件自动重载后，当前会话的下一次审查就会用新模型，无需重启。禁用文件监听时请重启服务。
+- **关闭**　删除 `options.model` 或整个插件条目。
+
+**打开不可信仓库前，必须在启动服务前设置 `OPENCODE_CONFIG_PROJECT_DISABLE=1`。** 已运行的服务需带此设置重启。它会同时禁用项目配置和项目指令文件。项目配置可以用 `"-opencode-auto-mode"` 按插件 ID 移除本插件，也可以重复声明同一目录覆盖用户选项，或添加直接放行规则。仅重复路径就会清空 `model`，关闭审查。后加载的插件仍可改写决定，只使用可信插件。
 
 ## 哪些操作会被拦下
 

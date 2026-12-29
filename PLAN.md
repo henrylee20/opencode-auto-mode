@@ -62,7 +62,7 @@ OpenCode [默认策略](https://github.com/anomalyco/opencode/blob/v2.6.7/packag
 
 ## 3. 执行后的独立警告
 
-首版仅检查 WebFetch 的文本结果和子代理报告，在主模型收到前对文本另做一次无工具的提示注入检测。WebFetch 用 [`execute.after`](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/plugin/src/promise/tool.ts#L51-L80)。直接 `subagent` 的工具结果只是“已在后台启动”的回执，报告以 [`metadata.source = "subagent"` 的合成消息](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/subagent-completion.ts#L76-L105) 异步投递，不经过工具钩子，因此用 `ctx.session.hook("context")` 在每次请求主模型前识别并改写，对应 Claude Code 结束时的报告审查。改写只影响发给模型的内容，不改存储，界面仍显示原文；检测结论按消息 ID 缓存，每次请求重新套用。检测失败时附通用来源警告，不阻塞请求。最多提交前 8 KiB 的完整字符，省略的部分明确标为未检查。检测不携带用户授权或其他会话历史。
+首版仅检查 WebFetch 的文本结果和子代理报告，在主模型收到前对文本另做一次无工具的提示注入检测。WebFetch 在 [`execute.after`](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/plugin/src/promise/tool.ts#L51-L80) 中检测；该钩子返回的内容会被持久化，所以警告与子代理报告一样只在 `context` 钩子里加到发给模型的请求上。直接 `subagent` 的工具结果只是“已在后台启动”的回执，报告以 [`metadata.source = "subagent"` 的合成消息](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/subagent-completion.ts#L76-L105) 异步投递，不经过工具钩子，因此用 `ctx.session.hook("context")` 在每次请求主模型前识别并改写，对应 Claude Code 结束时的报告审查。改写只影响发给模型的内容，不改存储，界面仍显示原文；检测结论按消息 ID 缓存，每次请求重新套用。检测失败时附通用来源警告，不阻塞请求。最多提交前 8 KiB 的完整字符，省略的部分明确标为未检查。检测不携带用户授权或其他会话历史。
 
 正常结果保持原样。可疑时在原文前附固定警告。结果包含明显凭据时跳过发送，遇到超时、坏输出或不可检查的内容同样保留原结果并附通用来源警告。警告和原文均不得进入后续动作审查的授权上下文。Shell 输出、普通文件读取、WebSearch 结果、MCP 工具结果、Code Mode 脚本结果、浏览器结果和跨会话工具投递的消息暂不宣称覆盖。
 

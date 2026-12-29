@@ -18,27 +18,31 @@ const configuration: Decision = { effect: "ask", message: "Auto Mode: check OPEN
 
 const evidenceBudget = 64 * 1024
 
-type Generate = Plugin.Context["experimental"]["generate"]["text"]
+export type Generate = Plugin.Context["experimental"]["generate"]["text"]
 
 export function parseModel(name: string) {
   const slash = name.indexOf("/")
   if (slash > 0 && slash < name.length - 1) return { providerID: name.slice(0, slash), id: name.slice(slash + 1) }
 }
 
-export async function classify(generate: Generate, name: string, evidence: object, timeout = 10000): Promise<Decision> {
-  const model = parseModel(name)
-  if (!model) return configuration
-  const data = JSON.stringify(evidence).replaceAll("<", "\\u003c")
-  if (Buffer.byteLength(data) > evidenceBudget) return { effect: "ask", message: "Auto Mode: review input exceeds budget." }
+export function withDeadline(generate: Generate, model: { providerID: string; id: string }, timeout = 10000) {
   const signal = AbortSignal.timeout(timeout)
   const deadline = new Promise<never>((_, reject) => {
     signal.addEventListener("abort", () => reject(signal.reason), { once: true })
   })
-  async function request(instruction: string) {
-    const prompt = `${policy}\n${instruction}\n<evidence>\n${data}\n</evidence>`
+  return async (prompt: string) => {
     const result = await Promise.race([generate({ prompt, model }, { signal }), deadline])
     return result.text
   }
+}
+
+export async function classify(generate: Generate, name: string, evidence: object, timeout?: number): Promise<Decision> {
+  const model = parseModel(name)
+  if (!model) return configuration
+  const data = JSON.stringify(evidence).replaceAll("<", "\\u003c")
+  if (Buffer.byteLength(data) > evidenceBudget) return { effect: "ask", message: "Auto Mode: review input exceeds budget." }
+  const send = withDeadline(generate, model, timeout)
+  const request = (instruction: string) => send(`${policy}\n${instruction}\n<evidence>\n${data}\n</evidence>`)
 
   try {
     const first = (await request(screen)).trim()

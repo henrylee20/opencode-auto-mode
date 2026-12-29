@@ -11,6 +11,7 @@ import { explicitlyAllowed, remotePath } from "./rules"
 import { criticalRemoval, pair, pairNested, type Invocation } from "./shell"
 import { Fallback } from "./fallback"
 import { readOnly } from "./readonly"
+import { warnResults } from "./warning"
 import { decide, delegations, finalize, targets } from "./table"
 
 const manual: Decision = { effect: "ask", message: "Auto Mode: manual approval required." }
@@ -37,6 +38,7 @@ export default Plugin.define({
     const shells = new Map<string, Invocation>()
     const decisions = new Map<string, { targets: string[]; result: Promise<Decision> }>()
     const instructions = await track(ctx)
+    await warnResults(ctx, model)
     const fallback = new Fallback()
 
     const rootOf = (sessionID: string) => ctx.session.get({ sessionID })

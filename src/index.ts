@@ -138,7 +138,7 @@ export default Plugin.define({
       const result = decide(event, {
         tool, explicit, ...files, mismatch, critical: removal,
         readOnly: tool === "shell" && !!invocation && !explicit && !metadata?.reason &&
-          await readOnly(invocation, project, remote).catch(() => false),
+          await readOnly(invocation, remote).catch(() => false),
         secret: credentials([actionData, metadata]),
       })
       if (result === "ask") return finish(removal ? critical : manual)

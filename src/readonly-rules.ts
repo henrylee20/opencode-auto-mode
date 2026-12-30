@@ -17,6 +17,14 @@ const log = [/^-(?:n)?\d+$/, "--oneline", "--graph", "--decorate", "--all", "--r
 export const commands: Record<string, Rule> = {
   ls: { flags: ["-a", "-A", "-l", "-h", "-t", "-r", "-S", "-d", "-R", "-F", "-i", "-1", "--all", "--long", "--color=auto"], paths: [], glob: true },
   cat: { flags: ["-n", "-b", "-s", "-v", "-A", "-E", "-T", "--number"], paths: [], glob: true },
+  realpath: { flags: ["-e", "-m", "-L", "-P", "-q", "-s", "-z"], paths: [], glob: true },
+  readlink: { flags: ["-f", "-e", "-m", "-n", "-q", "-s", "-v", "-z"], paths: [], glob: true },
+  cut: {
+    flags: ["-b", "-c", "-d", "-f", "-s", "-z", "--complement", "--only-delimited", /^-[bcf][0-9,-]+$/, /^-d[:,=|; ]$/],
+    paths: [], glob: true,
+  },
+  basename: { text: true, flags: ["-a", "-s", "-z", "--multiple"], paths: [], glob: true },
+  dirname: { text: true, flags: ["-z", "--zero"], paths: [], glob: true },
   echo: { text: true, flags: ["-n", "-e", "-E"], paths: [], glob: true },
   pwd: { flags: ["-L", "-P"], paths: [], glob: false },
   head: { flags: [/^-(?:[nc])?\d+$/, "-n", "-c", "-q", "-v", "--lines", "--bytes"], paths: [], glob: true },

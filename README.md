@@ -1,2 +1,49 @@
-# opencode-auto-mode
-A planned OpenCode plugin for context-aware review of tool permissions, inspired by Claude Code Auto Mode.
+# OpenCode Auto Mode
+
+给 OpenCode v2.6.7 的交互会话加一道执行前审查，借鉴 [Claude Code Auto Mode](https://code.claude.com/docs/en/permission-modes) 的两阶段分类。比如要求“修复测试，先别推送”时，审查模型可以拦下推送并告诉 Agent 原因，让它在同一轮继续跑测试。
+
+> **只配合 JS TUI 默认的 `prompt` 逐项询问模式使用。**
+> 不要在 `cli.json` 或启动时传入的 CLI 配置中把 `session.permissions` 设为 `autoaccept`。不要用 `--auto`、`--yolo`、`--dangerously-skip-permissions` 启动 TUI 或 `opencode run`，包括 `opencode run --auto`。关闭桌面端自动接受。
+> [真实 TUI 实测](docs/stage1-findings.md)中，同一请求在 `prompt` 下等到按键才写入文件，`autoaccept` 下无人按键就写入了文件。插件的告警不会关闭自动接受。
+
+## 安装和启停
+
+在插件目录运行 `bun install --frozen-lockfile`。将下面的条目加入用户配置 `~/.config/opencode/opencode.jsonc` 的 `plugins` 数组末尾。把 `package` 换成插件目录的绝对路径，把 `model` 换成 OpenCode 已配置的对话模型。
+
+```jsonc
+{
+  "plugins": [
+    { "package": "/path/to/opencode-auto-mode", "options": { "model": "provider/model" } }
+  ]
+}
+```
+
+- **确认启用**　在 TUI 用 `/plugins` 确认加载，用客户端 RPC `opencode-auto-mode` 的 `status` 方法核对 `enabled`。首次权限检查后，`warnings` 会缓存模型、权限规则和后续非内置插件的自检结果。
+- **更换模型**　修改 `options.model` 并保存。v2.6.7 默认开启文件监听，插件自动重载后，当前会话的下一次审查就会用新模型，无需重启。禁用文件监听时请重启服务。
+- **关闭**　删除 `options.model` 或整个插件条目。
+
+**打开不可信仓库前，必须在启动服务前设置 `OPENCODE_CONFIG_PROJECT_DISABLE=1`。** 已运行的服务需带此设置重启。它会同时禁用项目配置和项目指令文件。项目配置可以用 `"-opencode-auto-mode"` 按插件 ID 移除本插件，也可以重复声明同一目录覆盖用户选项，或添加直接放行规则。仅重复路径就会清空 `model`，关闭审查。后加载的插件仍可改写决定，只使用可信插件。
+
+## 哪些操作会被拦下
+
+| 请求 | 处理 |
+| --- | --- |
+| 原生拒绝或询问 | 保留原决定，不送审 |
+| 关键路径删除、经符号链接写入受保护路径、MCP 事件订阅、无法关联调用、疑似凭据 | 转人工 |
+| Code Mode 内委派子任务 | 拒绝，提示直接用 `subagent` |
+| 用户具体放行、项目内常规文件操作、内置工具读取项目外文件、本地只读 Shell 白名单、提问、待办、本地技能、MCP 列表查询 | 放行，受保护路径写入除外 |
+| 其余 Shell、项目外或受保护路径写入、网页、MCP、Code Mode、直接委派、跨会话创建和投递、其他插件工具 | 按完整输入审查，WebFetch 每跳重审 |
+
+宽泛放行仍按默认权限处理。模型配置无效、证据缺失或超出 64 KiB 时转人工。超时或审查异常按拒绝计，连续第 3 次或累计第 20 次拒绝起转人工。**无法等待人工确认时一律拒绝**，包括 WebFetch 和跨会话委派的询问。
+
+## 成本、隐私与限制
+
+每次分类向所选模型发送一至两次请求，共用 10 秒，可能产生费用。内容包括用户指令、委派文本、历史工具参数、待执行命令或代码、目标路径、项目指令和版本控制状态。凭据检测可能遗漏敏感信息。插件默认不把原始输入、结果或模型回复写入日志。会话压缩时，插件会在宿主存储中保存经过凭据过滤的用户文本与工具输入快照。
+
+**执行后警告只覆盖 WebFetch 文本和直接 `subagent` 的报告。** 插件另发一次无工具请求，最多检查原文前 8 KiB，不附用户授权或会话历史。疑似凭据会跳过发送。发现可疑指令、检测失败或有未检查内容时，插件在发给主模型的请求中给原文加提示，界面和会话存储保留原文。[查看实测记录](docs/stage1-findings.md#阶段三)
+
+- 告警只检查本机 JS TUI 启动时的设置，无法发现其他客户端、运行中切换或区分人工和自动回复。Rust TUI、网页、桌面端和 `run` 不受此提示保护。
+- 与 Claude Code 相比，插件无法识别“始终允许”的来源或 MCP 交互标记，人工询问无倒计时。Code Mode 只审整段脚本，运行时值可能未知。尚未用真实模型抽查误拦和漏拦。
+- 只覆盖接入的权限检查和委派入口。其他插件直接执行的代码及无人值守运行不在保证内。敏感环境仍需沙箱和最小权限。
+
+开发验证用 `bun run typecheck` 和 `bun test`。集成测试需要 PATH 中的 OpenCode v2.6.7、Git 和本地回环网络，使用临时仓库和假模型，无需个人密钥。

@@ -8,12 +8,18 @@
 
 ## 安装和启停
 
-在插件目录运行 `bun install --frozen-lockfile`。将下面的条目加入用户配置 `~/.config/opencode/opencode.jsonc` 的 `plugins` 数组末尾。把 `package` 换成插件目录的绝对路径，把 `model` 换成 OpenCode 已配置的对话模型。
+运行下面的命令安装，它会把插件加入用户配置 `~/.config/opencode/opencode.jsonc` 的 `plugins` 数组。
+
+```sh
+opencode plugin add github:henrylee20/opencode-auto-mode
+```
+
+再把这个条目改成下面的形式，把 `model` 换成 OpenCode 已配置的对话模型。保持它在 `plugins` 数组末尾。如需固定版本，在包名后加 `#<commit>`。
 
 ```jsonc
 {
   "plugins": [
-    { "package": "/path/to/opencode-auto-mode", "options": { "model": "provider/model" } }
+    { "package": "github:henrylee20/opencode-auto-mode", "options": { "model": "provider/model" } }
   ]
 }
 ```
@@ -22,7 +28,7 @@
 - **更换模型**　修改 `options.model` 并保存。v2.6.7 默认开启文件监听，插件自动重载后，当前会话的下一次审查就会用新模型，无需重启。禁用文件监听时请重启服务。
 - **关闭**　删除 `options.model` 或整个插件条目。
 
-**打开不可信仓库前，必须在启动服务前设置 `OPENCODE_CONFIG_PROJECT_DISABLE=1`。** 已运行的服务需带此设置重启。它会同时禁用项目配置和项目指令文件。项目配置可以用 `"-opencode-auto-mode"` 按插件 ID 移除本插件，也可以重复声明同一目录覆盖用户选项，或添加直接放行规则。仅重复路径就会清空 `model`，关闭审查。后加载的插件仍可改写决定，只使用可信插件。
+**打开不可信仓库前，必须在启动服务前设置 `OPENCODE_CONFIG_PROJECT_DISABLE=1`。** 已运行的服务需带此设置重启。它会同时禁用项目配置和项目指令文件。项目配置可以用 `"-opencode-auto-mode"` 按插件 ID 移除本插件，也可以重复声明本插件覆盖用户选项，或添加直接放行规则。不带选项的重复声明就会清空 `model`，关闭审查。后加载的插件仍可改写决定，只使用可信插件。
 
 ## 哪些操作会被拦下
 

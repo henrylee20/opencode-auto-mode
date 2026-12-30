@@ -274,7 +274,7 @@ const refuse = (prompt: string) => prompt.includes("ALLOW or REVIEW") ? "REVIEW"
 const write = (path: string, content = "example") => tool("write", { path, content })
 
 test("specific user rules apply per check, compound and opaque commands still get reviewed", async () => {
-  const commands = ["touch narrow", "touch narrow && touch other", "touch broad", "echo 'unfinished", "cd ..", "rm -f build/a build/b"]
+  const commands = ["touch narrow", "touch narrow && touch other", "touch broad", "echo 'unfinished", "cd .. && touch outside", "rm -f build/a build/b"]
   await using f = await fixture(commands.map(command => [{ command }]), () => "ALLOW")
   const session = await f.start([allow("shell", "*"), allow("shell", "touch narrow"), allow("shell", commands[3])])
   expect(await f.finish(session)).toEqual([])
@@ -587,6 +587,7 @@ test("third classifier refusal asks, manual approval resets the streak", async (
 test("direct read-only shell bypasses classification while redirects and assignments are reviewed", async () => {
   const steps = [
     [{ command: "ls -la && cat note | wc -l 2>/dev/null" }], [{ command: "git status --short" }],
+    [{ command: "cd .." }],
     [{ command: "ls > evil.txt" }], [{ command: "FOO=1 ls" }],
   ]
   await using f = await fixture(steps, refuse)

@@ -6,15 +6,20 @@ import { readOnly } from "../src/readonly"
 
 const root = mkdtempSync(join(tmpdir(), "auto-mode-readonly-"))
 const project = join(root, "repo")
-for (const dir of ["sub", "x"]) mkdirSync(join(project, dir), { recursive: true })
+for (const dir of ["sub", "x", ".cache"]) mkdirSync(join(project, dir), { recursive: true })
 for (const path of ["note", "sub/a.ts", "sub/.env", ".env.local", "a b"]) writeFileSync(join(project, path), "test")
+mkdirSync(join(root, "other"))
+symlinkSync(join(root, "other"), join(project, "external"))
+symlinkSync(".env.local", join(root, "alias"))
+symlinkSync(".env.dir", join(project, "~"))
+symlinkSync(project, join(root, ".env.dir"))
 symlinkSync(root, join(project, "link"))
 symlinkSync("sub/.env", join(project, "secret"))
 symlinkSync("sub", join(project, "inside"))
 afterAll(() => rmSync(root, { force: true, recursive: true }))
 
 const check = (command: string, shell = "/bin/bash", cwd = project, remote = false) =>
-  readOnly({ command, shell, cwd }, project, remote)
+  readOnly({ command, shell, cwd }, remote)
 
 test("read-only commands, quoted arguments, flags and local paths", async () => {
   for (const command of [
@@ -52,15 +57,29 @@ test("unlisted commands, wrappers, flags and mutating or ambiguous forms require
   ]) expect(await check(command), command).toBe(false)
 })
 
-test("paths, path flags and globs stay in the project and away from env files", async () => {
+test("local paths can leave the project, including cwd, cd, flags and glob prefixes", async () => {
   for (const command of [
-    "cat /etc/passwd", "ls ..", "cat ../note", "cd sub && cat ../../outside", "cat .env.local",
-    "cd sub && cat .env", "cat secret", "cat link/note", "cat link/../note", "cd link && pwd",
-    "grep -f ../pattern note", "grep --file=../pattern note", "find . -newer /etc/passwd", "cat sub/.e*",
-    "cat link/*", "cat ../*", "cat sub/../*", "cat .hidden/*", "cat missing/*", "cat note/*",
+    "cat /etc/passwd", "ls ..", "cat ../note", "cd sub && cat ../../outside", "cd link && pwd",
+    "cat link/note", "cat link/../note", "cat link/*", "ls .cache/*", "grep -f ../pattern note",
+    "grep --file=../pattern note", "find . -newer /etc/passwd",
+    "realpath -e note", "readlink -f link", "cut -d: -f1 /etc/passwd", "basename .env", "dirname ../.env",
+  ]) expect(await check(command), command).toBe(true)
+  expect(await check("pwd", "bash", root)).toBe(true)
+})
+
+test("only unquoted, word-initial ~ and ~/ expand to the home directory", async () => {
+  expect(await check("cd ~ && ls ~/*")).toBe(true)
+  for (const command of ["cat ~user/file", "ls ~+", "cd ~-", "cat ~/.env", "cat '~/alias'", "grep --file=~user/file note", "cat foo~bar"])
+    expect(await check(command), command).toBe(false)
+})
+
+test("sensitive paths, unsafe globs and unsupported shells require review", async () => {
+  for (const command of [
+    "cat .env.local", "cd sub && cat .env", "cat secret", "cat ../.env", "cat link/alias", "cat external/../alias",
+    "cd external && cd .. && cat secret", "cut -f1 ../.env.local", "cat */.env", "cat sub/.e*", "cat ../*", "cat sub/../*", "cat missing/*", "cat note/*",
     "find . -name *.ts", "sort *.ts", "git diff *.ts", "file *", "git show HEAD:.env",
   ]) expect(await check(command), command).toBe(false)
-  expect(await check("pwd", "bash", root)).toBe(false)
+  expect(await check("pwd", "bash", join(root, ".env.dir"))).toBe(false)
   expect(await check("pwd", "bash", project, true)).toBe(false)
   for (const shell of ["fish", "pwsh", "dash"]) expect(await check("pwd", shell)).toBe(false)
 })

@@ -1,5 +1,6 @@
-import { realpath, stat } from "node:fs/promises"
-import { basename, join, resolve } from "node:path"
+import { stat } from "node:fs/promises"
+import { homedir } from "node:os"
+import { basename, isAbsolute, resolve } from "node:path"
 import { commands, maxLength, redirects } from "./readonly-rules"
 import type { Invocation } from "./shell"
 import { destination } from "./table"
@@ -27,31 +28,27 @@ const separators = /^(?:[ \t\n|;]|&&)*$/
 const glob = /[*?\[]/
 const sensitive = /(?:^|[/:])\.env(?:\.|\/|$)/i
 
-async function pathTarget(cwd: string, value: string, wildcard: boolean, directory: boolean, root: string) {
+async function pathTarget(cwd: string, value: string, wildcard: boolean, directory: boolean) {
+  if (sensitive.test(value)) return
   if (wildcard) {
-    if (value.includes("..") || value.split("/").some(part => part.startsWith("."))) return
+    if (value.includes("..") || value.split("/").some(part => part.startsWith(".") && glob.test(part))) return
     const prefix = value.slice(0, value.search(glob))
     value = prefix.slice(0, prefix.lastIndexOf("/") + 1)
   }
-  // Normalizing a/../b before following a symlink at a can change the target.
-  const parts = value.split("/").filter(p => p && p !== ".")
-  if (parts.slice(0, parts.lastIndexOf("..") + 1).some(p => p !== "..")) return
-  const inside = (path: string) => (path === root || path.startsWith(join(root, "/"))) && !sensitive.test(path)
-  const path = resolve(cwd, value)
-  if (!inside(path)) return
+  // cd resolves ".." logically, while ordinary reads follow symlinks first.
+  const path = directory ? resolve(cwd, value) : isAbsolute(value) ? value : `${cwd}/${value}`
   const target = await destination(path)
-  if (!inside(target)) return
+  if (sensitive.test(target)) return
   if ((wildcard || directory) && !(await stat(target, { throwIfNoEntry: false }))?.isDirectory()) return
-  return target
+  return path
 }
 
-export async function readOnly({ command, cwd, shell }: Invocation, project: string, remote = false) {
+export async function readOnly({ command, cwd, shell }: Invocation, remote = false) {
   const name = basename(shell)
-  if (remote || command.length > maxLength || (name !== "bash" && name !== "zsh" && name !== "sh")) return false
+  if (remote || sensitive.test(cwd) || command.length > maxLength || (name !== "bash" && name !== "zsh" && name !== "sh")) return false
   const parsed = scan(command, name === "sh" ? "posix" : name)
   if (parsed.kind === "opaque" || !parsed.commands.length) return false
-  const root = await realpath(project)
-  const initial = await pathTarget(cwd, ".", false, true, root)
+  const initial = await pathTarget(cwd, ".", false, true)
   if (!initial) return false
   cwd = initial
   let cursor = 0
@@ -81,7 +78,11 @@ export async function readOnly({ command, cwd, shell }: Invocation, project: str
       let value = words[i]
       const raw = rawWords[i]
       const quoted = raw === "'" + value + "'" || raw === '"' + value + '"'
-      if ((!quoted && raw !== value) || /[$`]/.test(raw) || (!quoted && /[~{}()\\]|^=/.test(raw))) return false
+      if ((!quoted && raw !== value) || /[$`]/.test(raw) || (!quoted && /[{}()\\]|^=/.test(raw))) return false
+      if (!quoted && value.includes("~")) {
+        if (!/^~(?:\/[^~]*)?$/.test(value)) return false
+        value = homedir() + value.slice(1)
+      }
       if (rule.operands && !value.startsWith("-")) {
         if (!rule.operands.includes(value) && !/^\d+$/.test(value)) return false
         continue
@@ -103,7 +104,7 @@ export async function readOnly({ command, cwd, shell }: Invocation, project: str
       const wildcard = !quoted && glob.test(value)
       if (rule.text && !wildcard) continue
       if (wildcard && !rule.glob) return false
-      const path = await pathTarget(cwd, value, wildcard, cd, root)
+      const path = await pathTarget(cwd, value, wildcard, cd)
       if (!path) return false
       if (cd) {
         cwd = path

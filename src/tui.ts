@@ -29,7 +29,58 @@ export default {
       warn(event.data.warnings as string[])
       off()
     })
-    const { output } = await ctx.client.rpc.call({ rpcID: rpc.id, method: "status", location, input: {} })
+    const status = (location: typeof ctx.location) => ctx.client.rpc.call({ rpcID: rpc.id, method: "status", location, input: {} })
+
+    async function chooseModel() {
+      try {
+        const location = ctx.location ?? ctx.data.location.default()
+        const { output } = await status(location)
+        if (output.locked) {
+          ctx.ui.toast.show({ title: "Auto Mode", message: `审查模型已由配置文件锁定为 ${output.model}`, variant: "info" })
+          return
+        }
+
+        const models = ctx.data.location.model
+        await models.sync(location)
+        const current = output.model as string | null
+        const selected = await ctx.ui.dialog.select<string | null>({
+          title: "选择审查模型",
+          current,
+          options: [
+            { title: "关闭审查", value: null, footer: current === null ? "当前" : undefined },
+            ...(models.list(location) ?? []).filter(item => (item.type ?? "chat") === "chat").map(item => ({
+              title: item.name,
+              value: `${item.providerID}/${item.id}`,
+              category: item.providerID,
+              description: item.id,
+              footer: current === `${item.providerID}/${item.id}` ? "当前" : undefined,
+            })),
+          ],
+        })
+        if (selected === undefined) return
+
+        await ctx.client.rpc.call({ rpcID: rpc.id, method: "setModel", location, input: { model: selected } })
+        ctx.ui.toast.show({
+          title: "Auto Mode", message: selected === null ? "审查已关闭" : `审查模型已设为 ${selected}`, variant: "success",
+        })
+      } catch (error) {
+        ctx.ui.toast.show({ title: "Auto Mode", message: `切换审查模型失败：${error instanceof Error ? error.message : String(error)}`, variant: "error" })
+      }
+    }
+
+    ctx.keymap.layer(() => ({
+      // Slash completion runs outside the default input mode.
+      mode: "global",
+      commands: [{
+        id: "auto-mode.model",
+        title: "Auto Mode — 选择审查模型",
+        palette: true,
+        slash: { name: "auto-mode" },
+        run: chooseModel,
+      }],
+    }))
+
+    const { output } = await status(location)
     if (!output.enabled || output.warnings) off()
     if (output.enabled) {
       const file = Bun.file(join(Global.Path.config, "cli.json"))

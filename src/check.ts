@@ -5,18 +5,28 @@ import { mergedRules, ruleSummary } from "./rules"
 
 export const rpc = {
   id: "opencode-auto-mode",
-  methods: { status: { input: {}, output: { type: "object" } } },
+  methods: {
+    status: { input: {}, output: { type: "object" } },
+    setModel: {
+      input: {
+        type: "object", required: ["model"],
+        properties: { model: { anyOf: [{ type: "string" }, { type: "null" }] } },
+      },
+      output: { type: "object" },
+      errors: { locked: { type: "object" }, invalid_model: { type: "object" } },
+    },
+  },
   events: { checked: { schema: { type: "object" } } },
 } as const
 
-export async function selfCheck(ctx: Plugin.Context, event: PermissionEvaluation, name: string) {
+export async function selfCheck(ctx: Plugin.Context, event: PermissionEvaluation, name: unknown) {
   const warnings: string[] = []
   const model = parseModel(name)
-  if (!model) warnings.push("插件选项 model 应为 provider/model 格式的字符串")
+  if (!model) warnings.push("审查模型应为 provider/model 格式的字符串")
   else {
     const models = await ctx.model.list({ types: ["chat"] })
     if (!models.data.some(item => item.providerID === model.providerID && item.id === model.id))
-      warnings.push("插件选项 model 指定的对话模型不可用")
+      warnings.push("指定的审查模型不可用")
   }
 
   const rules = await mergedRules(ctx, event, await ctx.session.get({ sessionID: event.sessionID }))

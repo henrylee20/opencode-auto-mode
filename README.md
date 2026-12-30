@@ -14,7 +14,11 @@
 opencode plugin add github:henrylee20/opencode-auto-mode
 ```
 
-再把这个条目改成下面的形式，把 `model` 换成 OpenCode 已配置的对话模型。保持它在 `plugins` 数组末尾。如需固定版本，在包名后加 `#<commit>`。
+把插件放在 `plugins` 数组末尾。如需固定版本，在包名后加 `#<commit>`。
+
+`options.model` 可选。安装后在 TUI 输入 `/auto-mode`，从当前项目可用的对话模型中选择审查模型。选择保存在 OpenCode 服务端，所有未锁定的项目共享，重启后仍然有效。没有配置也没有选择模型时，插件不介入权限决定。
+
+如需锁定审查模型，把插件条目改成下面的形式，将 `provider/model` 换成已配置的对话模型。此时 `/auto-mode` 只显示锁定的模型。
 
 ```jsonc
 {
@@ -24,11 +28,13 @@ opencode plugin add github:henrylee20/opencode-auto-mode
 }
 ```
 
-- **确认启用**　在 TUI 用 `/plugins` 确认加载，用客户端 RPC `opencode-auto-mode` 的 `status` 方法核对 `enabled`。首次权限检查后，`warnings` 会缓存模型、权限规则和后续非内置插件的自检结果。
-- **更换模型**　修改 `options.model` 并保存。v2.6.7 默认开启文件监听，插件自动重载后，当前会话的下一次审查就会用新模型，无需重启。禁用文件监听时请重启服务。
-- **关闭**　删除 `options.model` 或整个插件条目。
+- **确认启用**　在 TUI 用 `/plugins` 确认加载。客户端 RPC `opencode-auto-mode` 的 `status` 方法返回启用状态 `enabled`、当前模型 `model`、配置锁定状态 `locked` 和自检结果 `warnings`。切换模型后，下一次权限检查会重新自检。
+- **更换模型**　用 `/auto-mode` 重新选择，所有未锁定的项目从下一次审查起使用新模型。已锁定时，修改 `options.model` 并保存，等插件自动重载。禁用文件监听时请重启服务。
+- **关闭审查**　在 `/auto-mode` 中选「关闭审查」，清除全局选择。已锁定时，先删除 `options.model` 并等待插件重载。如果之前保存过全局选择，还需在 `/auto-mode` 中清除它。也可以移除整个插件条目。
 
-**打开不可信仓库前，必须在启动服务前设置 `OPENCODE_CONFIG_PROJECT_DISABLE=1`。** 已运行的服务需带此设置重启。它会同时禁用项目配置和项目指令文件。项目配置可以用 `"-opencode-auto-mode"` 按插件 ID 移除本插件，也可以重复声明本插件覆盖用户选项，或添加直接放行规则。不带选项的重复声明就会清空 `model`，关闭审查。后加载的插件仍可改写决定，只使用可信插件。
+**打开不可信仓库前，必须在启动服务前设置 `OPENCODE_CONFIG_PROJECT_DISABLE=1`。** 已运行的服务需带此设置重启。它会同时禁用项目配置和项目指令文件。
+
+项目配置可以用 `"-opencode-auto-mode"` 移除插件，用 `options.model` 锁定为其他审查模型，或添加直接放行规则。如果项目重复声明同一插件却不带选项，用户配置中的模型锁定会失效。此时插件改用全局选择，没有全局选择时就关闭审查。后加载的插件仍可改写决定，只使用可信插件。
 
 ## 哪些操作会被拦下
 

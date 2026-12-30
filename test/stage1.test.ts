@@ -127,6 +127,7 @@ test("evaluate preserves native restrictions, reuses verdicts and retries techni
   const prompts: string[] = []
   const ctx = {
     options: { model },
+    storage: new Map(),
     rpc: { register: async () => ({ events: { emit() {} } }) },
     plugin: { list: async () => ({ data: [] }) },
     model: { list: async () => ({ data: [] }) },
@@ -156,7 +157,12 @@ test("evaluate preserves native restrictions, reuses verdicts and retries techni
     } } },
   } as unknown as Parameters<typeof plugin.setup>[0]
   await plugin.setup({ ...ctx, options: {} })
-  expect(evaluate).toBeUndefined()
+  for (const effect of ["allow", "ask", "deny"]) {
+    const event = { ...base, effect, message: "native decision" }
+    await evaluate(event)
+    expect(event).toEqual({ ...base, effect, message: "native decision" })
+  }
+  expect(prompts).toHaveLength(0)
   await plugin.setup(ctx)
 
   const shell = { ...invocation, cwd: project, command: "true", env: { OPENCODE_SESSION_ID: base.sessionID } }

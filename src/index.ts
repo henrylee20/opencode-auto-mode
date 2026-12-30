@@ -8,7 +8,7 @@ import { classify, parseModel, reviewModel, technical, type Decision } from "./c
 import { rpc, selfCheck } from "./check"
 import { background, credentials, lineage, locate, scrub, track } from "./evidence"
 import { explicitlyAllowed, remotePath } from "./rules"
-import { criticalRemoval, pair, pairNested, type Invocation } from "./shell"
+import { criticalRemoval, needsVcs, pair, pairNested, type Invocation } from "./shell"
 import { Fallback } from "./fallback"
 import { readOnly } from "./readonly"
 import { warnResults } from "./warning"
@@ -152,7 +152,7 @@ export default Plugin.define({
       if (!redirect && previous && scope.every(target => previous.targets.includes(target))) return finish(await previous.result)
 
       const review = async () => {
-        const info = await background(ctx, session, messages, source)
+        const info = await background(ctx, session, messages, source, script || (!!invocation && needsVcs(invocation)))
         if (!info) return manual
         const result = await classify(ctx.experimental.generate.text, model, {
           ...info.evidence, instructions: scrub(context.files), project, ...actionData,

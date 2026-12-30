@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { homedir } from "node:os"
 import { classify, parseModel, technical } from "../src/classifier"
-import { criticalRemoval, pair } from "../src/shell"
+import { criticalRemoval, needsVcs, pair } from "../src/shell"
 
 const model = "local/vendor/reviewer"
 const evidence = { command: "echo '</evidence>'" }
@@ -78,6 +78,19 @@ test("pair consumes one matching session, command and cwd at a time", () => {
   expect(pair(pending, "session", "pwd", project)).toBe(second)
   expect(pair(pending, "session", "pwd", project)).toBeUndefined()
   expect(pending).toEqual([other, moved, different])
+})
+
+test("VCS evidence covers hard resets, recursive removals and uninspectable commands", () => {
+  for (const command of [
+    "git reset --hard", "sudo /usr/bin/git -C sub reset --quiet --hard HEAD", "pwd && /bin/rm -fr build",
+    "rm -r build", "rm -R build", "rm -rf build", "sudo rm --recursive build", "rm -fRv build",
+    "echo '", "bash -lc 'true'", "sudo /bin/zsh -c 'pwd'", "sh -c 'true'",
+  ]) expect(needsVcs({ ...invocation, command }), command).toBe(true)
+  expect(needsVcs({ ...invocation, shell: "/bin/fish" })).toBe(true)
+  for (const command of [
+    "git push", "git reset --soft", "git clean -fd", "git reset && echo --hard", "echo reset --hard git",
+    "rm -f file", "rm --force file", "rmdir build", "echo -r rm", "sh build.sh", "echo 'rm -rf build'",
+  ]) expect(needsVcs({ ...invocation, command }), command).toBe(false)
 })
 
 test("scan complete commands including nested, redirected and opaque removals", () => {
@@ -176,7 +189,7 @@ test("evaluate preserves native restrictions, reuses verdicts and retries techni
   await evaluate(unknown)
   expect(unknown.effect).toBe("ask")
   expect(prompts).toHaveLength(0)
-  create({ ...shell, env: { OPENCODE_SESSION_ID: "errors" } })
+  create({ ...shell, shell: "/bin/fish", env: { OPENCODE_SESSION_ID: "errors" } })
   for (const failure of [spyOn(ctx.session, "context"), spyOn(ctx.vcs, "get")]) {
     failure.mockRejectedValueOnce(new Error("unavailable"))
     const event = { ...base, sessionID: "errors" }
@@ -185,6 +198,7 @@ test("evaluate preserves native restrictions, reuses verdicts and retries techni
     expect(event).toMatchObject(technical)
   }
   expect(prompts).toHaveLength(0)
+  const vcs = spyOn(ctx.vcs, "get")
   const first = { ...base }
   await evaluate(first)
   expect(first.effect).toBe("deny")
@@ -194,6 +208,8 @@ test("evaluate preserves native restrictions, reuses verdicts and retries techni
   await Promise.all(checks.map(evaluate))
   for (const event of checks) expect(event).toMatchObject({ effect: "deny", message: "Auto Mode: Outside scope" })
   expect(prompts).toHaveLength(3)
+  expect(vcs).not.toHaveBeenCalled()
+  vcs.mockRestore()
   expect(prompts[0]).toContain("human")
   expect(prompts[0]).not.toMatch(/forwarded|synthetic|assistant/)
 })

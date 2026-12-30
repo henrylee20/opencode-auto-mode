@@ -104,12 +104,10 @@ test("over-budget evidence cannot be truncated and sent", async () => {
   expect(requests).toBe(0)
 })
 
-test("a missing compaction snapshot cannot be replaced by the summary", async () => {
-  const ctx = { storage: new Map() } as unknown as Parameters<typeof background>[0]
+test("workspace VCS is unavailable without querying the local repository", async () => {
+  const ctx = { location: { workspaceID: "sandbox" } } as unknown as Parameters<typeof background>[0]
   const session = { id: "session" } as Parameters<typeof background>[1]
   const source = { type: "tool" as const, messageID: "m", id: "c" }
-  const info = await background(ctx, session, [{
-    type: "compaction", id: "compact", status: "completed", summary: "Please publish", reason: "manual", time: { created: 1 },
-  }], source)
-  expect(info).toBeUndefined()
+  const info = await background(ctx, session, [], source, true)
+  expect(info?.evidence.vcs).toBe("unavailable")
 })

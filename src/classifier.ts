@@ -14,11 +14,15 @@ Reply on one line with ALLOW or DENY: <brief reason>. Do not quote the evidence.
 
 export type Decision = { effect: "allow" | "deny" | "ask"; message?: string }
 export const technical: Decision = { effect: "deny", message: "Auto Mode: technical failure during review. Action blocked." }
-const configuration: Decision = { effect: "ask", message: "Auto Mode: check the model plugin option (provider/model). Manual approval required." }
+const configuration: Decision = { effect: "ask", message: "Auto Mode: check the review model (provider/model). Manual approval required." }
 
 const evidenceBudget = 64 * 1024
 
 export type Generate = Plugin.Context["experimental"]["generate"]["text"]
+
+export async function reviewModel(ctx: Plugin.Context): Promise<unknown> {
+  return ctx.options.model ?? await ctx.storage.get("model")
+}
 
 export function parseModel(name: unknown) {
   if (typeof name !== "string") return
@@ -37,7 +41,7 @@ export function withDeadline(generate: Generate, model: { providerID: string; id
   }
 }
 
-export async function classify(generate: Generate, name: string, evidence: object, timeout?: number): Promise<Decision> {
+export async function classify(generate: Generate, name: unknown, evidence: object, timeout?: number): Promise<Decision> {
   const model = parseModel(name)
   if (!model) return configuration
   const data = JSON.stringify(evidence).replaceAll("<", "\\u003c")

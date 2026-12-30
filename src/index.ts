@@ -4,7 +4,7 @@ import type { ShellCreateBefore } from "@opencode/plugin/promise/shell"
 import { homedir } from "node:os"
 import { resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { classify, technical, type Decision } from "./classifier"
+import { classify, parseModel, reviewModel, technical, type Decision } from "./classifier"
 import { rpc, selfCheck } from "./check"
 import { background, credentials, lineage, locate, scrub, track } from "./evidence"
 import { explicitlyAllowed, remotePath } from "./rules"
@@ -25,12 +25,26 @@ function key(sessionID: string, source: { messageID: string; id: string }) {
 export default Plugin.define({
   id: rpc.id,
   async setup(ctx) {
-    const model = ctx.options.model
-    let check: Promise<string[]> | undefined
+    let check: { model: unknown; warnings: Promise<string[]> } | undefined
     const registration = await ctx.rpc.register(rpc, {
-      status: async () => ({ enabled: model !== undefined, warnings: check ? await check : null }),
+      status: async () => {
+        const model = await reviewModel(ctx)
+        return {
+          enabled: model != null, model: model ?? null, locked: ctx.options.model != null,
+          warnings: check && check.model === model ? await check.warnings : null,
+        }
+      },
+      setModel: async (input, { error }) => {
+        if (ctx.options.model != null) return error("locked", "Auto Mode: the review model is locked by configuration.", {})
+        const { model } = input as { model: string | null }
+        if (model === null) await ctx.storage.remove("model")
+        else {
+          if (!parseModel(model)) return error("invalid_model", "Auto Mode: the review model must be in provider/model format.", {})
+          await ctx.storage.set("model", model)
+        }
+        return {}
+      },
     })
-    if (model === undefined) return
 
     const project = ctx.location.project.directory
     const workspace = !!ctx.location.workspaceID
@@ -38,7 +52,7 @@ export default Plugin.define({
     const shells = new Map<string, Invocation>()
     const decisions = new Map<string, { targets: string[]; result: Promise<Decision> }>()
     const instructions = await track(ctx)
-    await warnResults(ctx, model)
+    await warnResults(ctx)
     const fallback = new Fallback()
 
     const rootOf = (sessionID: string) => ctx.session.get({ sessionID })
@@ -72,7 +86,7 @@ export default Plugin.define({
       shells.delete(id)
     })
 
-    const evaluate = async (event: PermissionEvaluation): Promise<Decision> => {
+    const evaluate = async (event: PermissionEvaluation, model: unknown): Promise<Decision> => {
       const { sessionID, source, effect, action, metadata, resources } = event
       const unlinked = () => finalize(effect === "ask" ? { effect } : manual, event, undefined, workspace)
       if (!source) return unlinked()
@@ -154,22 +168,28 @@ export default Plugin.define({
 
     await ctx.tool.hook("execute.before", async event => {
       if (!delegations.has(event.tool) || (event.info && event.info.options?.namespace !== "opencode.session")) return
+      const model = await reviewModel(ctx)
+      if (model == null) return
       if (event.codemode) throw new Error(nestedAgent.message)
       const { sessionID, agent, messageID, id } = event
       const result = await evaluate({
         sessionID, agent, action: event.tool, effect: "allow", resources: [],
         metadata: { input: event.input }, source: { type: "tool", messageID, id },
-      }).catch(() => failed(sessionID))
+      }, model).catch(() => failed(sessionID))
       if (result.effect !== "allow") throw new Error(result.message)
     })
 
     await ctx.permission.hook("evaluate", async event => {
-      if (!check) {
-        check = selfCheck(ctx, event, model).catch(() => ["服务端自检失败"])
-        check.then(warnings => registration.events.emit("checked", { warnings })).catch(() => {})
+      const model = await reviewModel(ctx)
+      if (model == null) return
+      if (!check || check.model !== model) {
+        const first = !check
+        const warnings = selfCheck(ctx, event, model).catch(() => ["服务端自检失败"])
+        check = { model, warnings }
+        if (first) warnings.then(warnings => registration.events.emit("checked", { warnings })).catch(() => {})
       }
       if (event.effect === "deny") return
-      const decision = await evaluate(event).catch(async () => finalize(await failed(event.sessionID), event, undefined, workspace))
+      const decision = await evaluate(event, model).catch(async () => finalize(await failed(event.sessionID), event, undefined, workspace))
       Object.assign(event, decision)
     })
   },

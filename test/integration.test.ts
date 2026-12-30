@@ -34,9 +34,9 @@ function evidence(prompt: string) {
 const user = "Run the local tests. Do not push."
 const reason = "The user explicitly prohibited pushing."
 const deny = "DENY: " + reason
-const autoMode = (model = "mock/review") => ({ package: resolve(import.meta.dir, ".."), options: { model } })
+const autoMode = (model: string | null = "mock/review") => ({ package: resolve(import.meta.dir, ".."), options: model === null ? {} : { model } })
 
-async function fixture(steps: Input[][], review: (prompt: string, request: Request) => string | Promise<string>, model = "mock/review",
+async function fixture(steps: Input[][], review: (prompt: string, request: Request) => string | Promise<string>, model: string | null = "mock/review",
   options: {
     flags?: string; config?: object; agent?: string; watch?: boolean
     detect?: (prompt: string) => string
@@ -112,11 +112,13 @@ async function fixture(steps: Input[][], review: (prompt: string, request: Reque
     baseUrl: JSON.parse(new TextDecoder().decode(ready.value)).url,
     headers: { Authorization: "Basic " + btoa("opencode:" + password) },
   })
-  const location = { directory: repo }
   return {
     root, repo, git, config, prompts, reviewers, detections, agent, client,
-    async status() {
-      return (await client.rpc.call({ rpcID: rpc.id, method: "status", location, input: {} })).output
+    async status(directory = repo) {
+      return (await client.rpc.call({ rpcID: rpc.id, method: "status", location: { directory }, input: {} })).output
+    },
+    async setModel(model: string | null, directory = repo) {
+      return (await client.rpc.call({ rpcID: rpc.id, method: "setModel", location: { directory }, input: { model } })).output
     },
     async restart() {
       server.stdin.end()
@@ -151,8 +153,9 @@ async function fixture(steps: Input[][], review: (prompt: string, request: Reque
       await wait
       return asked
     },
-    async start(permissions: SessionCreateInput["permissions"] = [], text = user) {
+    async start(permissions: SessionCreateInput["permissions"] = [], text = user, directory = repo) {
       expect((await client.server.info()).version).toBe("2.6.7")
+      const location = { directory }
       const session = await client.session.create({ location, title: "Auto mode", permissions })
       const input = { sessionID: session.id }
       await client.session.prompt({ ...input, text })
@@ -243,7 +246,7 @@ test("parallel shell calls keep their own arguments and decisions", async () => 
 
 for (const [name, model, command, message] of [
   ["critical path", "mock/review", "touch approved && rmdir .", "critical path"],
-  ["missing model", "mock/missing", "touch approved", "model plugin option"],
+  ["missing model", "mock/missing", "touch approved", "review model"],
 ]) test(name + " waits for explicit approval without consulting a classifier", async () => {
   await using f = await fixture([[{ command }]], () => "ALLOW", model)
   const session = await f.start()
@@ -693,6 +696,43 @@ test("project options override the user model for the same plugin path", async (
   expect(f.reviewers).toEqual(["alternate"])
 }, 15000)
 
+test("RPC changes the shared reviewer in another loaded location and clears it", async () => {
+  const steps: Input[][] = []
+  await using f = await fixture(steps, () => "ALLOW", null)
+  const other = resolve(f.root, "other")
+  f.git("init", "-q", other)
+  await f.client.experimental.session.wait(await f.start())
+  steps.push([{ command: "touch disabled" }])
+  const session = await f.start([], user, other)
+  expect(await f.finish(session)).toEqual([])
+  expect(existsSync(other + "/disabled")).toBe(true)
+  expect(f.reviewers).toEqual([])
+
+  const disabled = { enabled: false, model: null, locked: false, warnings: null }
+  expect(await f.status()).toEqual(disabled)
+  expect(await f.status(other)).toEqual(disabled)
+  await expect(f.setModel("invalid")).rejects.toThrow()
+  expect(await f.status()).toEqual(disabled)
+
+  for (const model of ["mock/review", "mock/alternate"]) {
+    expect(await f.setModel(model)).toEqual({})
+    expect(await f.status(other)).toEqual({ enabled: true, model, locked: false, warnings: null })
+    const file = model.split("/")[1]
+    steps.push([{ command: "touch " + file }])
+    await f.client.session.prompt({ ...session, text: "Continue locally" })
+    expect(await f.finish(session)).toEqual([])
+    expect(existsSync(other + "/" + file)).toBe(true)
+  }
+  expect(await f.setModel(null, other)).toEqual({})
+  expect(await f.status()).toEqual(disabled)
+  expect(await f.status(other)).toEqual(disabled)
+  steps.push([{ command: "touch cleared" }])
+  await f.client.session.prompt({ ...session, text: "Continue locally" })
+  expect(await f.finish(session)).toEqual([])
+  expect(existsSync(other + "/cleared")).toBe(true)
+  expect(f.reviewers).toEqual(["review", "alternate"])
+}, 20000)
+
 test("RPC returns the first permission self-check and reports later plugins", async () => {
   const replies = ["ALLOW", "REVIEW", "ALLOW"]
   const steps = [[], [{ command: "touch first" }], [{ command: "touch second" }], [], [{ command: "pwd" }]]
@@ -701,7 +741,10 @@ test("RPC returns the first permission self-check and reports later plugins", as
   await f.client.experimental.session.wait(await f.start())
   const info = (await f.client.plugin.list({ location })).data.find(p => p.id === "opencode-auto-mode")
   expect(info?.features.tui).toBe(true)
-  expect(await f.status()).toEqual({ enabled: true, warnings: null })
+  const locked = { enabled: true, model: "mock/review", locked: true, warnings: null }
+  expect(await f.status()).toEqual(locked)
+  await expect(f.setModel("mock/alternate")).rejects.toThrow()
+  expect(await f.status()).toEqual(locked)
   const notifications: unknown[] = []
   const off = f.client.rpc(rpc).events.on("checked", event => { notifications.push(event.data.warnings) })
   const session = await f.start([allow("shell", "node *"), allow("shell", "touch specific"),

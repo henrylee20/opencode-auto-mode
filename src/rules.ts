@@ -47,7 +47,8 @@ export function ruleSummary(rules: readonly PermissionRule[]) {
     const { action, resource, effect } = rule
     if (effect === "deny" || (effect === "ask" && (!universal.test(resource) || unreviewed.has(action)))) continue
     const kind = effect === "ask" ? "ask" : allowance(rule)
-    if (kind !== "builtin") summary[kind].push(action + " " + resource)
+    const label = action + " " + resource
+    if (kind !== "builtin" && !summary[kind].includes(label)) summary[kind].push(label)
   }
   return summary
 }

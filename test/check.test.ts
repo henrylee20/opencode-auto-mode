@@ -13,6 +13,7 @@ test("self-check lists each blanket ask and non-default allowance even when late
     ask("webfetch", "*"), allow("webfetch", "*"), allow("shell", "node *"), allow("shell", "bun test"),
     allow("shell", "git push origin"), ask("shell", "git push *"),
     allow("subagent", "explore"), allow("*", "all"), allow("edit", "src/*"),
+    allow("shell", "bun test"), allow("webfetch", "*"), ask("shell", "*"),
   ])).toEqual({
     ask: ["shell *", "webfetch *"],
     broad: ["webfetch *", "shell node *", "subagent explore", "* all"],

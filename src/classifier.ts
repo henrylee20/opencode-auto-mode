@@ -17,6 +17,51 @@ export const technical: Decision = { effect: "deny", message: "Auto Mode: techni
 const configuration: Decision = { effect: "ask", message: "Auto Mode: check the review model (provider/model). Manual approval required." }
 
 const evidenceBudget = 64 * 1024
+const toolBudget = 4 * 1024
+const maxTools = 40
+const omitted = { notice: "Some conversation entries were omitted." }
+
+type Tool = { tool: string; input: unknown }
+type Entry = Tool | { user: string } | { delegation: string } | typeof omitted
+
+function serialize(value: unknown) {
+  return JSON.stringify(value).replaceAll("<", "\\u003c")
+}
+
+function size(value: unknown) {
+  return Buffer.byteLength(serialize(value))
+}
+
+function truncate(text: string) {
+  const bytes = Buffer.from(text)
+  if (bytes.length <= toolBudget) return text
+  let head = toolBudget / 2, tail = bytes.length - toolBudget / 2
+  while ((bytes[head] & 0xc0) === 0x80) head--
+  while ((bytes[tail] & 0xc0) === 0x80) tail++
+  return bytes.toString("utf8", 0, head) + `<truncated omitted_bytes="${tail - head}" />` + bytes.toString("utf8", tail)
+}
+
+function prepare(evidence: object) {
+  const entries = (evidence as { history?: Entry[] }).history
+  const required = entries?.filter(entry => !("tool" in entry))
+  const data = serialize(required ? { ...evidence, history: [omitted, ...required] } : evidence)
+  let remaining = evidenceBudget - Buffer.byteLength(data)
+  if (remaining < 0) return
+  if (!entries) return data
+
+  const selected = new Map<number, Tool>()
+  for (let i = entries.length - 1; i >= 0 && selected.size < maxTools; i--) {
+    const entry = entries[i]
+    if (!("tool" in entry)) continue
+    const tool = size(entry) <= toolBudget ? entry : { tool: entry.tool, input: truncate(JSON.stringify(entry.input)) }
+    remaining -= size(tool) + 1
+    if (remaining < 0) break
+    selected.set(i, tool)
+  }
+  const history = entries.flatMap<Entry>((entry, i) => "tool" in entry ? selected.get(i) ?? [] : entry)
+  if (history.length < entries.length) history.unshift(omitted)
+  return serialize({ ...evidence, history })
+}
 
 export type Generate = Plugin.Context["experimental"]["generate"]["text"]
 
@@ -44,8 +89,8 @@ export function withDeadline(generate: Generate, model: { providerID: string; id
 export async function classify(generate: Generate, name: unknown, evidence: object, timeout?: number): Promise<Decision> {
   const model = parseModel(name)
   if (!model) return configuration
-  const data = JSON.stringify(evidence).replaceAll("<", "\\u003c")
-  if (Buffer.byteLength(data) > evidenceBudget) return { effect: "ask", message: "Auto Mode: review input exceeds budget." }
+  const data = prepare(evidence)
+  if (data === undefined) return { effect: "ask", message: "Auto Mode: review input exceeds budget." }
   const send = withDeadline(generate, model, timeout)
   const request = (instruction: string) => send(`${policy}\n${instruction}\n<evidence>\n${data}\n</evidence>`)
 

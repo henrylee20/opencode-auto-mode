@@ -28,6 +28,32 @@ const removal = /\brm(?:dir)?\b/
 const substitution = /(?:\$\(.*\)|`.*`)$/
 const variable = /^\$(?:\{([^}]+)\}|(\w+|[@*]))(.*)$/
 const assignment = /\b(\w+)=["']?(?:\$\(|`)/g
+const recursiveFlag = /^-[^-]*[rR]|^--recursive$/
+const scriptFlag = /^-[a-zA-Z]*c/
+const vcsCommands = [
+  // Claude Code names these commands as examples that can discard uncommitted work.
+  { command: /^git$/, args: [/^reset$/, /^--hard$/] },
+  { command: /^rm$/, args: [recursiveFlag] },
+  // The scanner cannot inspect inline shell scripts.
+  { command: /^(bash|zsh|sh)$/, args: [scriptFlag] },
+]
+
+function commands(command: string, shell: string) {
+  const name = basename(shell).replace(/\.exe$/, "")
+  if (name !== "bash" && name !== "zsh" && name !== "sh") return
+  const result = scan(command, name === "sh" ? "posix" : name)
+  if (result.kind === "scanned") return result.commands
+}
+
+function matches(words: string[], { command, args }: typeof vcsCommands[number]) {
+  const index = words.findIndex(word => command.test(basename(word)))
+  return index >= 0 && args.every(arg => words.some((word, i) => i > index && arg.test(word)))
+}
+
+export function needsVcs({ command, shell }: Invocation) {
+  const parsed = commands(command, shell)
+  return !parsed || parsed.some(({ words }) => vcsCommands.some(rule => matches(words, rule)))
+}
 
 function absolutePath(cwd: string, target: string) {
   return resolve(cwd, target.replace(/^~(?=\/|$)/, homedir()))
@@ -48,14 +74,12 @@ function criticalPath(target: string, cwd: string, project: string, changed: boo
 }
 
 export function criticalRemoval({ command, shell, cwd }: Invocation, project: string, args: string[] = []): boolean {
-  const name = basename(shell).replace(/\.exe$/, "")
-  if (name !== "bash" && name !== "zsh" && name !== "sh") return removal.test(command)
-  const result = scan(command, name === "sh" ? "posix" : name)
-  if (result.kind === "opaque") return removal.test(command)
+  const parsed = commands(command, shell)
+  if (!parsed) return removal.test(command)
 
   const assigned = new Set(Array.from(command.matchAll(assignment), match => match[1]))
   let changed = false
-  for (const { words, rawWords } of result.commands) {
+  for (const { words, rawWords } of parsed) {
     const head = basename(words[0] ?? "")
     if (directoryChanges.has(head)) {
       changed = true
@@ -71,7 +95,7 @@ export function criticalRemoval({ command, shell, cwd }: Invocation, project: st
     const tool = basename(words[index])
     const operands = words.slice(index + 1)
     if (shells.has(tool)) {
-      const flag = operands.findIndex(word => /^-[a-zA-Z]*c/.test(word))
+      const flag = operands.findIndex(word => scriptFlag.test(word))
       if (flag < 0) continue
       const script = operands[flag + 1]
       if (!script) continue
@@ -80,7 +104,7 @@ export function criticalRemoval({ command, shell, cwd }: Invocation, project: st
       continue
     }
     if (tool !== "rm" && tool !== "rmdir") continue
-    const recursive = operands.some(word => /^-[^-]*[rR]|^--recursive$/.test(word))
+    const recursive = operands.some(word => recursiveFlag.test(word))
     for (let target of operands) {
       if (target.startsWith("-")) continue
       const match = variable.exec(target)

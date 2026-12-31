@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { specific, type Request } from "../src/rules"
 import { decide, finalize, protectedPath } from "../src/table"
 import { background, scrub, credentials } from "../src/evidence"
+import { classify } from "../src/classifier"
 
 const allow = (action: string, resource: string) => ({ action, resource, effect: "allow" as const })
 const shell = { action: "shell", resources: ["npm test"], effect: "allow" as const }
@@ -93,23 +94,74 @@ test("credentials are removed from historical evidence including nested inputs",
   expect(credentials({ command: "bun test" })).toBe(false)
 })
 
-test("over-budget evidence cannot be truncated and sent", async () => {
-  const { classify } = await import("../src/classifier")
+test("required evidence over budget asks without sending a request", async () => {
   let requests = 0
-  const result = await classify(async () => {
-    requests++
-    return { text: "ALLOW" }
-  }, "mock/review", { input: { content: "测".repeat(24000) } })
-  expect(result.effect).toBe("ask")
+  for (const evidence of [
+    { input: { content: "测".repeat(24000) } },
+    { history: [{ user: "<".repeat(6000) }, { tool: "shell", input: {} }, { delegation: "x".repeat(30000) }] },
+  ]) {
+    const result = await classify(async () => {
+      requests++
+      return { text: "ALLOW" }
+    }, "mock/review", evidence)
+    expect(result).toEqual({ effect: "ask", message: "Auto Mode: review input exceeds budget." })
+  }
   expect(requests).toBe(0)
 })
 
-test("a missing compaction snapshot cannot be replaced by the summary", async () => {
-  const ctx = { storage: new Map() } as unknown as Parameters<typeof background>[0]
+const notice = { notice: "Some conversation entries were omitted." }
+
+async function sent(evidence: object) {
+  let data = ""
+  const result = await classify(async ({ prompt }) => {
+    data = prompt.split("\n<evidence>\n")[1].split("\n</evidence>")[0]
+    return { text: "ALLOW" }
+  }, "mock/review", evidence)
+  expect(result.effect).toBe("allow")
+  expect(Buffer.byteLength(data)).toBeLessThanOrEqual(64 * 1024)
+  return data
+}
+
+test("evidence within budget keeps its exact serialization and history order", async () => {
+  const evidence = {
+    project: "/repo", history: [{ user: "run" }, { tool: "shell", input: { command: "cat < file" } }, { user: "stop" }],
+    input: { code: "x".repeat(5000) }, instructions: ["测".repeat(2000)], vcs: { provider: "git" },
+  }
+  expect(await sent(evidence)).toBe(JSON.stringify(evidence).replaceAll("<", "\\u003c"))
+})
+
+test("large tool inputs keep both UTF-8 ends around a truncation marker", async () => {
+  const input = { content: "开始" + '测😀<"\\'.repeat(1000) + "末尾" }
+  const data = await sent({ history: [{ tool: "write", input }] })
+  const [entry] = JSON.parse(data).history
+  expect(entry.tool).toBe("write")
+  expect(entry.input).toMatch(/开始.*<truncated omitted_bytes="\d+" \/>.*末尾/)
+  expect(entry.input.length).toBeLessThan(JSON.stringify(input).length / 2)
+})
+
+test("only the latest 40 tools remain interleaved with all user and delegation entries", async () => {
+  const tools = Array.from({ length: 42 }, (_, i) => ({ tool: "shell", input: { command: String(i) } }))
+  const user = { user: "Check locally" }
+  const delegation = { delegation: "Run tests" }
+  const followup = { user: "Stop" }
+  const history = [tools[0], user, ...tools.slice(1, 10), delegation, ...tools.slice(10), followup]
+  expect(JSON.parse(await sent({ history })).history).toEqual([
+    notice, user, ...tools.slice(2, 10), delegation, ...tools.slice(10), followup,
+  ])
+})
+
+test("the first tool that does not fit stops selection even if an older tool would fit", async () => {
+  const small = { tool: "shell", input: { command: "pwd" } }
+  const large = { tool: "write", input: { content: "x".repeat(2000) } }
+  const user = { user: "测".repeat(21500) }
+  const history = [small, user, large, small]
+  expect(JSON.parse(await sent({ history })).history).toEqual([notice, user, small])
+})
+
+test("workspace VCS is unavailable without querying the local repository", async () => {
+  const ctx = { location: { workspaceID: "sandbox" } } as unknown as Parameters<typeof background>[0]
   const session = { id: "session" } as Parameters<typeof background>[1]
   const source = { type: "tool" as const, messageID: "m", id: "c" }
-  const info = await background(ctx, session, [{
-    type: "compaction", id: "compact", status: "completed", summary: "Please publish", reason: "manual", time: { created: 1 },
-  }], source)
-  expect(info).toBeUndefined()
+  const info = await background(ctx, session, [], source, true)
+  expect(info?.evidence.vcs).toBe("unavailable")
 })

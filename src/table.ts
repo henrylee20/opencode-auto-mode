@@ -34,7 +34,7 @@ export async function destination(path: string, depth = 0): Promise<string> {
   return destination(resolve(parent, await readlink(file)), depth + 1)
 }
 
-const reads = new Set(["read", "grep", "glob"])
+export const reads = new Set(["read", "grep", "glob"])
 const writes = new Set(["edit", "write", "patch"])
 const ordinary = new Set(["question", "todowrite"])
 const queries = new Set(["opencode_list_mcp_resources", "opencode_list_mcp_events"])

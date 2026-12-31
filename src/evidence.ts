@@ -1,6 +1,7 @@
 import type { SessionInfo, SessionMessageInfo } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin"
 import type { PermissionEvaluation } from "@opencode/plugin/promise/permission"
+import { reads } from "./table"
 
 const secrets = [
   /\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{16,}/g,
@@ -41,22 +42,17 @@ export function locate(messages: Messages, source: Source) {
   }
 }
 
-async function history(ctx: Plugin.Context, session: SessionInfo, messages: Messages, source?: Source) {
+function history(session: SessionInfo, messages: Messages, source?: Source) {
   const entries: object[] = []
   for (const message of messages) {
-    if (message.type === "compaction" && message.status === "completed") {
-      const saved = await ctx.storage.get(session.id + ":history:" + message.id)
-      if (typeof saved !== "string") return
-      entries.push(...JSON.parse(saved))
-    }
     if (message.type === "user" && !message.metadata?.sessionOrigin) {
       entries.push(session.parentID ? { delegation: message.text } : { user: message.text })
     }
-    if (message.type !== "assistant") continue
+    if (!source || message.type !== "assistant") continue
     for (const part of message.content) {
       if (part.type !== "tool" || part.state.status === "streaming") continue
-      if (message.id === source?.messageID && part.id === source.id) return entries
-      entries.push({ tool: part.name, input: part.state.input })
+      if (message.id === source.messageID && part.id === source.id) return entries
+      if (!reads.has(part.name)) entries.push({ tool: part.name, input: part.state.input })
     }
   }
   return entries
@@ -67,15 +63,6 @@ type Instruction = { key: string; text: string }
 
 export async function track(ctx: Plugin.Context) {
   const instructions = new Map<string, Instruction[]>()
-  // Only trust a snapshot tied to this compaction, never the model's summary or recent-text replay.
-  await ctx.session.hook("compaction", async ({ sessionID }) => {
-    const session = await ctx.session.get({ sessionID })
-    const messages = await ctx.session.context({ sessionID })
-    const current = messages.findLast(m => m.type === "compaction" && m.status === "running")
-    if (!current) return
-    const entries = await history(ctx, session, messages)
-    if (entries) await ctx.storage.set(sessionID + ":history:" + current.id, redacted(entries))
-  })
   await ctx.session.hook("context", ({ sessionID, system }) => {
     const entries = system.flatMap(part => {
       const metadata = part.metadata as { experimental?: { instructions?: Instruction[] } }
@@ -111,18 +98,19 @@ export async function lineage(ctx: Plugin.Context, session: SessionInfo) {
   return chain
 }
 
-export async function background(ctx: Plugin.Context, session: SessionInfo, messages: Messages, source: Source) {
+async function vcs(ctx: Plugin.Context) {
+  const { provider, branch } = ctx.location.workspaceID ? {} : (await ctx.vcs.get()).data
+  return provider ? { provider, branch: branch?.current, changes: (await ctx.vcs.status()).data } : "unavailable"
+}
+
+export async function background(ctx: Plugin.Context, session: SessionInfo, messages: Messages, source: Source, includeVcs: boolean) {
   const chain = await lineage(ctx, session)
   if (!chain) return
-  const entries = await history(ctx, session, messages, source)
-  if (!entries) return
+  const entries = history(session, messages, source)
   for (const ancestor of chain.slice(1)) {
-    const parent = await history(ctx, ancestor, await ctx.session.context({ sessionID: ancestor.id }))
-    if (!parent) return
-    entries.unshift(...parent)
+    const parent = await ctx.session.context({ sessionID: ancestor.id })
+    entries.unshift(...history(ancestor, parent))
   }
   const root = chain.at(-1)!.id
-  const { provider, branch } = ctx.location.workspaceID ? {} : (await ctx.vcs.get()).data
-  const vcs = provider ? { provider, branch: branch?.current, changes: (await ctx.vcs.status()).data } : "unavailable"
-  return { root, evidence: scrub({ history: entries, vcs }) }
+  return { root, evidence: scrub({ history: entries, vcs: includeVcs ? await vcs(ctx) : undefined }) }
 }
